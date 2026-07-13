@@ -196,6 +196,7 @@ reachy2 = [
 # Seeed Studio reBot B601-DM follower (motorbridge / CAN) + StarArm102 / reBot Arm 102
 # leader (motorbridge-smart-servo / FashionStar UART servos).
 rebot = ["lerobot[motorbridge-dep]", "lerobot[motorbridge-smart-servo-dep]"]
+ur3_robotiq = ["ur-rtde>=1.6.3,<1.7.0", "minimalmodbus>=2.1.1,<3.0.0"]
 kinematics = ["lerobot[placo-dep]"]
 intelrealsense = [
     "pyrealsense2>=2.55.1.6486,<2.57.0 ; sys_platform != 'darwin'",
@@ -357,6 +358,8 @@ lerobot-edit-dataset="lerobot.scripts.lerobot_edit_dataset:main"
 lerobot-setup-can="lerobot.scripts.lerobot_setup_can:main"
 lerobot-annotate="lerobot.scripts.lerobot_annotate:main"
 lerobot-rollout="lerobot.scripts.lerobot_rollout:main"
+lerobot-ur3-state-gripper-test="lerobot.scripts.lerobot_ur3_state_gripper_test:main"
+test-robotiq-modbus="lerobot.scripts.test_robotiq_modbus:main"
 
 # ---------------- Tool Configurations ----------------
 

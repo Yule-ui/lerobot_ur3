@@ -1,0 +1,385 @@
+#!/usr/bin/env python
+
+# Copyright 2026 The HuggingFace Inc. team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import logging
+from contextlib import suppress
+from functools import cached_property
+
+import numpy as np
+from scipy.spatial.transform import Rotation as R
+
+from lerobot.cameras import make_cameras_from_configs
+from lerobot.types import RobotAction, RobotObservation
+from lerobot.utils.decorators import check_if_already_connected, check_if_not_connected
+from lerobot.utils.import_utils import require_package
+
+from ..robot import Robot
+from .config_ur3_robotiq import UR3RobotiqRobotConfig
+from .robotiq_modbus import RobotiqModbusGripper
+
+logger = logging.getLogger(__name__)
+
+UR3_JOINT_NAMES = [
+    "shoulder_pan",
+    "shoulder_lift",
+    "elbow",
+    "wrist_1",
+    "wrist_2",
+    "wrist_3",
+]
+TCP_DELTA_KEYS = ["delta_x", "delta_y", "delta_z", "delta_rx", "delta_ry", "delta_rz"]
+TCP_KEYS = ["tcp.x", "tcp.y", "tcp.z", "tcp.rx", "tcp.ry", "tcp.rz"]
+
+
+class UR3Robotiq(Robot):
+    """UR3 arm controlled with ``ur_rtde`` plus a Robotiq 2F-140 gripper."""
+
+    config_class = UR3RobotiqRobotConfig
+    name = "ur3_robotiq"
+
+    def __init__(self, config: UR3RobotiqRobotConfig):
+        super().__init__(config)
+        self.config = config
+        self.cameras = make_cameras_from_configs(config.cameras)
+        self.rtde_control = None
+        self.rtde_receive = None
+        self.gripper = (
+            RobotiqModbusGripper(
+                port=config.gripper_port_name,
+                baudrate=config.gripper_baudrate,
+                slave_id=config.gripper_slave_id,
+                speed=config.gripper_speed,
+                force=config.gripper_force,
+            )
+            if config.use_gripper
+            else None
+        )
+        self._force_hold_pose: list[float] | None = None
+
+    @property
+    def _joint_observation_features(self) -> dict[str, type]:
+        return {f"{joint}.pos": float for joint in UR3_JOINT_NAMES}
+
+    @property
+    def _tcp_observation_features(self) -> dict[str, type]:
+        return {key: float for key in TCP_KEYS}
+
+    @property
+    def _gripper_observation_features(self) -> dict[str, type]:
+        if not self.config.use_gripper:
+            return {}
+        return {
+            "gripper.pos": float,
+            "gripper.object": int,
+            "gripper.fault": int,
+        }
+
+    @property
+    def _camera_features(self) -> dict[str, tuple]:
+        features: dict[str, tuple] = {}
+        for cam_name, cam_cfg in self.config.cameras.items():
+            if getattr(cam_cfg, "use_rgb", True):
+                features[cam_name] = (cam_cfg.height, cam_cfg.width, 3)
+            if getattr(cam_cfg, "use_depth", False):
+                features[f"{cam_name}_depth"] = (cam_cfg.height, cam_cfg.width, 1)
+        return features
+
+    @cached_property
+    def observation_features(self) -> dict[str, type | tuple]:
+        return {
+            **self._joint_observation_features,
+            **self._tcp_observation_features,
+            **self._gripper_observation_features,
+            **self._camera_features,
+        }
+
+    @cached_property
+    def action_features(self) -> dict[str, type]:
+        features = {key: float for key in TCP_DELTA_KEYS}
+        if self.config.use_gripper:
+            features["gripper"] = float
+        return features
+
+    @property
+    def is_connected(self) -> bool:
+        arm_connected = self.rtde_control is not None and self.rtde_receive is not None
+        cameras_connected = all(cam.is_connected for cam in self.cameras.values())
+        gripper_connected = True if self.gripper is None else self.gripper.is_connected
+        return arm_connected and cameras_connected and gripper_connected
+
+    @check_if_already_connected
+    def connect(self, calibrate: bool = True) -> None:
+        require_package("ur-rtde", extra="ur3_robotiq", import_name="rtde_control")
+        require_package("ur-rtde", extra="ur3_robotiq", import_name="rtde_receive")
+        from rtde_control import RTDEControlInterface
+        from rtde_receive import RTDEReceiveInterface
+
+        logger.info("Connecting UR3 RTDE interfaces at %s", self.config.robot_ip)
+        self.rtde_control = RTDEControlInterface(self.config.robot_ip)
+        self.rtde_receive = RTDEReceiveInterface(self.config.robot_ip)
+        if self.config.control_space == "force" and hasattr(self.rtde_control, "forceModeSetGainScaling"):
+            self.rtde_control.forceModeSetGainScaling(self.config.force_gain_scaling)
+
+        if self.gripper is not None:
+            logger.info(
+                "Connecting Robotiq 2F-140 USB-RS485 Modbus at %s",
+                self.config.gripper_port_name,
+            )
+            self.gripper.connect()
+
+        for cam in self.cameras.values():
+            cam.connect()
+
+        self.configure()
+        logger.info("%s connected.", self)
+
+    @property
+    def is_calibrated(self) -> bool:
+        return True
+
+    def calibrate(self) -> None:
+        logger.info("UR3 RTDE control does not require LeRobot motor calibration.")
+
+    def configure(self) -> None:
+        if self.config.control_space not in {"position", "force"}:
+            raise ValueError("control_space must be 'position' or 'force'.")
+        if self.config.reference_frame not in {"base", "tcp"}:
+            raise ValueError("reference_frame must be 'base' or 'tcp'.")
+        if len(self.config.home_pose) != len(UR3_JOINT_NAMES):
+            raise ValueError("home_pose must contain exactly 6 joint positions.")
+
+    def _raise_or_log(self, message: str) -> None:
+        if self.config.raise_exception:
+            raise RuntimeError(message)
+        logger.error(message)
+
+    def _check_safety_state(self) -> None:
+        if self.rtde_receive is None:
+            return
+
+        protective = False
+        emergency = False
+        if hasattr(self.rtde_receive, "isProtectiveStopped"):
+            protective = bool(self.rtde_receive.isProtectiveStopped())
+        if hasattr(self.rtde_receive, "isEmergencyStopped"):
+            emergency = bool(self.rtde_receive.isEmergencyStopped())
+
+        if protective or emergency:
+            with suppress(Exception):
+                self.rtde_control.servoStop()
+            state = "protective stop" if protective else "emergency stop"
+            self._raise_or_log(f"UR3 entered {state}; stopping control loop.")
+
+    def _read_joint_positions(self) -> list[float]:
+        q = self.rtde_receive.getActualQ()
+        return [float(v) for v in q]
+
+    def _read_tcp_pose(self) -> list[float]:
+        pose = self.rtde_receive.getActualTCPPose()
+        return [float(v) for v in pose]
+
+    @staticmethod
+    def _pose_to_transform(pose: list[float] | np.ndarray) -> np.ndarray:
+        transform = np.eye(4)
+        transform[:3, :3] = R.from_rotvec(pose[3:]).as_matrix()
+        transform[:3, 3] = np.array(pose[:3], dtype=float)
+        return transform
+
+    @staticmethod
+    def _transform_to_pose(transform: np.ndarray) -> list[float]:
+        return [
+            *transform[:3, 3].tolist(),
+            *R.from_matrix(transform[:3, :3]).as_rotvec().tolist(),
+        ]
+
+    def _clip_tcp_action(self, action: RobotAction) -> dict[str, float]:
+        return {
+            "delta_x": max(-self.config.max_tcp_delta, min(self.config.max_tcp_delta, float(action["delta_x"]))),
+            "delta_y": max(-self.config.max_tcp_delta, min(self.config.max_tcp_delta, float(action["delta_y"]))),
+            "delta_z": max(-self.config.max_tcp_delta, min(self.config.max_tcp_delta, float(action["delta_z"]))),
+            "delta_rx": max(
+                -self.config.max_rotation_delta,
+                min(self.config.max_rotation_delta, float(action["delta_rx"])),
+            ),
+            "delta_ry": max(
+                -self.config.max_rotation_delta,
+                min(self.config.max_rotation_delta, float(action["delta_ry"])),
+            ),
+            "delta_rz": max(
+                -self.config.max_rotation_delta,
+                min(self.config.max_rotation_delta, float(action["delta_rz"])),
+            ),
+        }
+
+    @staticmethod
+    def _has_tcp_motion(action: dict[str, float]) -> bool:
+        return any(abs(action[key]) > 0.0 for key in TCP_DELTA_KEYS)
+
+    def _target_pose_from_tcp_action(
+        self, action: dict[str, float], current_tcp_pose: list[float] | None = None
+    ) -> list[float]:
+        if current_tcp_pose is None:
+            current_tcp_pose = self._read_tcp_pose()
+
+        current_transform = self._pose_to_transform(current_tcp_pose)
+        current_position = current_transform[:3, 3]
+        current_rotation = current_transform[:3, :3]
+        delta_position = np.array([action["delta_x"], action["delta_y"], action["delta_z"]], dtype=float)
+        delta_rotation = R.from_euler(
+            "xyz",
+            [action["delta_rx"], action["delta_ry"], action["delta_rz"]],
+        ).as_matrix()
+
+        if self.config.reference_frame == "base":
+            target_position = current_position + delta_position
+            target_rotation = delta_rotation @ current_rotation
+        elif self.config.reference_frame == "tcp":
+            target_position = current_position + current_rotation @ delta_position
+            target_rotation = current_rotation @ delta_rotation
+        else:
+            raise ValueError(f"Unsupported reference_frame: {self.config.reference_frame}")
+
+        target_transform = np.eye(4)
+        target_transform[:3, :3] = target_rotation
+        target_transform[:3, 3] = target_position
+        return self._transform_to_pose(target_transform)
+
+    def _force_target_from_tcp_action(
+        self, action: dict[str, float], current_tcp_pose: list[float] | None = None
+    ) -> list[float]:
+        if current_tcp_pose is None:
+            current_tcp_pose = self._read_tcp_pose()
+
+        if self.config.hold_current_pose_on_idle and not self._has_tcp_motion(action):
+            if self._force_hold_pose is None:
+                self._force_hold_pose = list(current_tcp_pose)
+            target_pose = list(self._force_hold_pose)
+        else:
+            self._force_hold_pose = None
+            target_pose = self._target_pose_from_tcp_action(action, current_tcp_pose)
+
+        current_speed = self.rtde_receive.getActualTCPSpeed()
+        position_error = np.clip(
+            np.array(target_pose[:3]) - np.array(current_tcp_pose[:3]),
+            -self.config.force_pos_error_limit,
+            self.config.force_pos_error_limit,
+        )
+        velocity_error = np.clip(
+            -np.array(current_speed[:3]),
+            -self.config.force_vel_limit,
+            self.config.force_vel_limit,
+        )
+        force = self.config.force_kp * position_error + self.config.force_kd * velocity_error
+
+        target_rotation = R.from_rotvec(target_pose[3:]).as_matrix()
+        current_rotation = R.from_rotvec(current_tcp_pose[3:]).as_matrix()
+        rotation_error = R.from_matrix(target_rotation @ current_rotation.T).as_rotvec()
+        torque = (
+            self.config.force_kp_rot * rotation_error - self.config.force_kd_rot * np.array(current_speed[3:])
+        ) / self.config.control_frequency
+
+        return [*force.tolist(), *torque.tolist()]
+
+    @check_if_not_connected
+    def get_observation(self) -> RobotObservation:
+        self._check_safety_state()
+        joint_positions = self._read_joint_positions()
+        tcp_pose = self._read_tcp_pose()
+
+        obs: RobotObservation = {
+            f"{joint}.pos": value
+            for joint, value in zip(UR3_JOINT_NAMES, joint_positions, strict=True)
+        }
+        obs.update({key: value for key, value in zip(TCP_KEYS, tcp_pose, strict=True)})
+
+        if self.gripper is not None:
+            obs["gripper.pos"] = self.gripper.get_position()
+            obs["gripper.object"] = self.gripper.get_object_detection()
+            obs["gripper.fault"] = self.gripper.get_fault()
+
+        for cam_name, cam in self.cameras.items():
+            if getattr(self.config.cameras[cam_name], "use_rgb", True):
+                obs[cam_name] = cam.read_latest()
+            if getattr(self.config.cameras[cam_name], "use_depth", False):
+                obs[f"{cam_name}_depth"] = cam.read_latest_depth()
+
+        return obs
+
+    @check_if_not_connected
+    def send_action(self, action: RobotAction) -> RobotAction:
+        self._check_safety_state()
+
+        missing_tcp_keys = [key for key in TCP_DELTA_KEYS if key not in action]
+        if missing_tcp_keys:
+            raise ValueError(f"UR3 TCP teleoperation action is missing keys: {missing_tcp_keys}")
+
+        tcp_action = self._clip_tcp_action(action)
+        current_tcp_pose = self._read_tcp_pose()
+        sent_action: RobotAction = dict(tcp_action)
+
+        if self.config.control_space == "position":
+            target_pose = self._target_pose_from_tcp_action(tcp_action, current_tcp_pose)
+            self.rtde_control.servoL(
+                target_pose,
+                self.config.tcp_velocity,
+                self.config.tcp_acceleration,
+                self.config.servo_time,
+                self.config.servo_lookahead_time,
+                self.config.servo_gain,
+            )
+        elif self.config.control_space == "force":
+            force_target = self._force_target_from_tcp_action(tcp_action, current_tcp_pose)
+            t_start = self.rtde_control.initPeriod()
+            self.rtde_control.forceMode(
+                self.config.force_mode_task_frame,
+                self.config.force_mode_select_vector,
+                force_target,
+                self.config.force_mode_type,
+                self.config.force_mode_limits,
+            )
+            self.rtde_control.waitPeriod(t_start)
+        else:
+            raise ValueError(f"Unsupported control_space: {self.config.control_space}")
+
+        if self.gripper is not None and "gripper" in action:
+            sent_action["gripper"] = self.gripper.set_position(float(action["gripper"]))
+        return sent_action
+
+    @check_if_not_connected
+    def go_home(self) -> None:
+        self.rtde_control.moveJ(
+            self.config.home_pose,
+            self.config.max_joint_velocity,
+            self.config.max_joint_acceleration,
+        )
+
+    def disconnect(self) -> None:
+        if self.rtde_control is not None:
+            if self.config.control_space == "force":
+                with suppress(Exception):
+                    self.rtde_control.forceModeStop()
+            with suppress(Exception):
+                self.rtde_control.servoStop()
+            with suppress(Exception):
+                self.rtde_control.stopScript()
+        for cam in self.cameras.values():
+            if cam.is_connected:
+                cam.disconnect()
+        if self.gripper is not None and self.gripper.is_connected:
+            self.gripper.disconnect()
+        self.rtde_control = None
+        self.rtde_receive = None
+        logger.info("%s disconnected.", self)

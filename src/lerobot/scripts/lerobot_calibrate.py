@@ -49,6 +49,7 @@ from lerobot.robots import (  # noqa: F401
     openarm_follower,
     rebot_b601_follower,
     so_follower,
+    ur3_robotiq,
 )
 from lerobot.teleoperators import (  # noqa: F401
     Teleoperator,
@@ -57,6 +58,7 @@ from lerobot.teleoperators import (  # noqa: F401
     bi_openarm_mini,
     bi_rebot_102_leader,
     bi_so_leader,
+    gamepad,
     homunculus,
     koch_leader,
     make_teleoperator_from_config,

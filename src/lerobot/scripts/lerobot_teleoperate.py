@@ -100,6 +100,7 @@ from lerobot.robots import (  # noqa: F401
     rebot_b601_follower,
     so_follower,
     unitree_g1 as unitree_g1_robot,
+    ur3_robotiq,
 )
 from lerobot.teleoperators import (  # noqa: F401
     Teleoperator,

@@ -15,10 +15,7 @@
 # limitations under the License.
 
 import sys
-from enum import IntEnum
 from typing import Any
-
-import numpy as np
 
 from lerobot.types import RobotAction
 from lerobot.utils.decorators import check_if_not_connected
@@ -27,18 +24,7 @@ from ..teleoperator import Teleoperator
 from ..utils import TeleopEvents
 from .configuration_gamepad import GamepadTeleopConfig
 
-
-class GripperAction(IntEnum):
-    CLOSE = 0
-    STAY = 1
-    OPEN = 2
-
-
-gripper_action_map = {
-    "close": GripperAction.CLOSE.value,
-    "open": GripperAction.OPEN.value,
-    "stay": GripperAction.STAY.value,
-}
+TCP_DELTA_KEYS = ["delta_x", "delta_y", "delta_z", "delta_rx", "delta_ry", "delta_rz"]
 
 
 class GamepadTeleop(Teleoperator):
@@ -55,20 +41,36 @@ class GamepadTeleop(Teleoperator):
         self.robot_type = config.type
 
         self.gamepad = None
+        self._gripper_position = config.gripper_open
 
     @property
     def action_features(self) -> dict:
         if self.config.use_gripper:
             return {
                 "dtype": "float32",
-                "shape": (4,),
-                "names": {"delta_x": 0, "delta_y": 1, "delta_z": 2, "gripper": 3},
+                "shape": (7,),
+                "names": {
+                    "delta_x": 0,
+                    "delta_y": 1,
+                    "delta_z": 2,
+                    "delta_rx": 3,
+                    "delta_ry": 4,
+                    "delta_rz": 5,
+                    "gripper": 6,
+                },
             }
         else:
             return {
                 "dtype": "float32",
-                "shape": (3,),
-                "names": {"delta_x": 0, "delta_y": 1, "delta_z": 2},
+                "shape": (6,),
+                "names": {
+                    "delta_x": 0,
+                    "delta_y": 1,
+                    "delta_z": 2,
+                    "delta_rx": 3,
+                    "delta_ry": 4,
+                    "delta_rz": 5,
+                },
             }
 
     @property
@@ -83,7 +85,15 @@ class GamepadTeleop(Teleoperator):
         else:
             from .gamepad_utils import GamepadController as Gamepad
 
-        self.gamepad = Gamepad()
+        self.gamepad = Gamepad(
+            x_step_size=self.config.position_delta,
+            y_step_size=self.config.position_delta,
+            z_step_size=self.config.position_delta,
+            deadzone=self.config.deadzone,
+            close_gripper_button=self.config.close_gripper_button,
+            open_gripper_axis=self.config.open_gripper_axis,
+            trigger_threshold=self.config.trigger_threshold,
+        )
         self.gamepad.start()
 
     @check_if_not_connected
@@ -94,21 +104,22 @@ class GamepadTeleop(Teleoperator):
         # Get movement deltas from the controller
         delta_x, delta_y, delta_z = self.gamepad.get_deltas()
 
-        # Create action from gamepad input
-        gamepad_action = np.array([delta_x, delta_y, delta_z], dtype=np.float32)
-
         action_dict = {
-            "delta_x": gamepad_action[0],
-            "delta_y": gamepad_action[1],
-            "delta_z": gamepad_action[2],
+            "delta_x": float(delta_x),
+            "delta_y": float(delta_y),
+            "delta_z": float(delta_z),
+            "delta_rx": 0.0,
+            "delta_ry": 0.0,
+            "delta_rz": 0.0,
         }
 
-        # Default gripper action is to stay
-        gripper_action = GripperAction.STAY.value
         if self.config.use_gripper:
             gripper_command = self.gamepad.gripper_command()
-            gripper_action = gripper_action_map[gripper_command]
-            action_dict["gripper"] = gripper_action
+            if gripper_command == "open":
+                self._gripper_position = self.config.gripper_open
+            elif gripper_command == "close":
+                self._gripper_position = self.config.gripper_closed
+            action_dict["gripper"] = float(self._gripper_position)
 
         return action_dict
 

@@ -221,10 +221,22 @@ class KeyboardController(InputController):
 class GamepadController(InputController):
     """Generate motion deltas from gamepad input."""
 
-    def __init__(self, x_step_size=1.0, y_step_size=1.0, z_step_size=1.0, deadzone=0.1):
+    def __init__(
+        self,
+        x_step_size=1.0,
+        y_step_size=1.0,
+        z_step_size=1.0,
+        deadzone=0.1,
+        close_gripper_button=5,
+        open_gripper_axis=5,
+        trigger_threshold=0.5,
+    ):
         require_package("pygame", extra="gamepad")
         super().__init__(x_step_size, y_step_size, z_step_size)
         self.deadzone = deadzone
+        self.close_gripper_button = close_gripper_button
+        self.open_gripper_axis = open_gripper_axis
+        self.trigger_threshold = trigger_threshold
         self.joystick = None
         self.intervention_flag = False
 
@@ -245,6 +257,8 @@ class GamepadController(InputController):
         print("Gamepad controls:")
         print("  Left analog stick: Move in X-Y plane")
         print("  Right analog stick (vertical): Move in Z axis")
+        print("  RB button: Close gripper")
+        print("  RT trigger: Open gripper")
         print("  B/Circle button: Exit")
         print("  Y/Triangle button: End episode with SUCCESS")
         print("  A/Cross button: End episode with FAILURE")
@@ -271,30 +285,30 @@ class GamepadController(InputController):
                 elif event.button == 0:
                     self.episode_end_status = TeleopEvents.RERECORD_EPISODE
 
-                # RB button (6) for closing gripper
-                elif event.button == 6:
-                    self.close_gripper_command = True
-
-                # LT button (7) for opening gripper
-                elif event.button == 7:
-                    self.open_gripper_command = True
-
             # Reset episode status on button release
             elif event.type == pygame.JOYBUTTONUP:
                 if event.button in [0, 2, 3]:
                     self.episode_end_status = None
 
-                elif event.button == 6:
-                    self.close_gripper_command = False
+        self._update_continuous_button_state()
 
-                elif event.button == 7:
-                    self.open_gripper_command = False
+    def _trigger_value(self, axis: int) -> float:
+        if self.joystick is None or axis >= self.joystick.get_numaxes():
+            return 0.0
+        # Xbox triggers are usually reported as -1.0 released, +1.0 pressed.
+        raw = float(self.joystick.get_axis(axis))
+        return (raw + 1.0) / 2.0
 
-            # Check for RB button (typically button 5) for intervention flag
-            if self.joystick.get_button(5):
-                self.intervention_flag = True
-            else:
-                self.intervention_flag = False
+    def _update_continuous_button_state(self) -> None:
+        if self.joystick is None:
+            return
+        if self.close_gripper_button < self.joystick.get_numbuttons():
+            self.close_gripper_command = bool(self.joystick.get_button(self.close_gripper_button))
+        else:
+            self.close_gripper_command = False
+
+        self.open_gripper_command = self._trigger_value(self.open_gripper_axis) > self.trigger_threshold
+        self.intervention_flag = self.close_gripper_command or self.open_gripper_command
 
     def get_deltas(self):
         """Get the current movement deltas from gamepad state."""
@@ -333,6 +347,9 @@ class GamepadControllerHID(InputController):
         y_step_size=1.0,
         z_step_size=1.0,
         deadzone=0.1,
+        close_gripper_button=5,
+        open_gripper_axis=5,
+        trigger_threshold=0.5,
     ):
         """
         Initialize the HID gamepad controller.
@@ -345,6 +362,9 @@ class GamepadControllerHID(InputController):
         require_package("hidapi", extra="gamepad", import_name="hid")
         super().__init__(x_step_size, y_step_size, z_step_size)
         self.deadzone = deadzone
+        self.close_gripper_button = close_gripper_button
+        self.open_gripper_axis = open_gripper_axis
+        self.trigger_threshold = trigger_threshold
         self.device = None
         self.device_info = None
 

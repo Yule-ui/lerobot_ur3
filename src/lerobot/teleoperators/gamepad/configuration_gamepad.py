@@ -23,3 +23,10 @@ from ..config import TeleoperatorConfig
 @dataclass
 class GamepadTeleopConfig(TeleoperatorConfig):
     use_gripper: bool = True
+    deadzone: float = 0.05
+    position_delta: float = 0.002
+    gripper_open: float = 0.0
+    gripper_closed: float = 1.0
+    close_gripper_button: int = 5
+    open_gripper_axis: int = 5
+    trigger_threshold: float = 0.5
