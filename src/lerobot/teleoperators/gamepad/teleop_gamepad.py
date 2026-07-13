@@ -86,12 +86,17 @@ class GamepadTeleop(Teleoperator):
             from .gamepad_utils import GamepadController as Gamepad
 
         self.gamepad = Gamepad(
-            x_step_size=self.config.position_delta,
-            y_step_size=self.config.position_delta,
-            z_step_size=self.config.position_delta,
+            x_step_size=self.config.position_delta * self.config.speed_scale,
+            y_step_size=self.config.position_delta * self.config.speed_scale,
+            z_step_size=self.config.position_delta * self.config.speed_scale,
+            rotation_step_size=self.config.rotation_delta * self.config.speed_scale,
             deadzone=self.config.deadzone,
-            close_gripper_button=self.config.close_gripper_button,
-            open_gripper_axis=self.config.open_gripper_axis,
+            enable_button=self.config.enable_button,
+            pause_button=self.config.pause_button,
+            right_stick_x_axis=self.config.right_stick_x_axis,
+            right_stick_y_axis=self.config.right_stick_y_axis,
+            left_trigger_axis=self.config.left_trigger_axis,
+            right_trigger_axis=self.config.right_trigger_axis,
             trigger_threshold=self.config.trigger_threshold,
         )
         self.gamepad.start()
@@ -102,15 +107,15 @@ class GamepadTeleop(Teleoperator):
         self.gamepad.update()
 
         # Get movement deltas from the controller
-        delta_x, delta_y, delta_z = self.gamepad.get_deltas()
+        delta_x, delta_y, delta_z, delta_rx, delta_ry, delta_rz = self.gamepad.get_deltas()
 
         action_dict = {
             "delta_x": float(delta_x),
             "delta_y": float(delta_y),
             "delta_z": float(delta_z),
-            "delta_rx": 0.0,
-            "delta_ry": 0.0,
-            "delta_rz": 0.0,
+            "delta_rx": float(delta_rx),
+            "delta_ry": float(delta_ry),
+            "delta_rz": float(delta_rz),
         }
 
         if self.config.use_gripper:

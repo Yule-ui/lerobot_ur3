@@ -22,11 +22,33 @@ from ..config import TeleoperatorConfig
 @TeleoperatorConfig.register_subclass("gamepad")
 @dataclass
 class GamepadTeleopConfig(TeleoperatorConfig):
+    """Xbox/Linux gamepad 遥操作配置。"""
+
+    # 是否输出夹爪控制量；True 时 action 中包含 gripper，False 时只输出 UR3 TCP 控制量。
     use_gripper: bool = True
+    # 摇杆死区，范围通常为 0.0~1.0；绝对值小于该阈值的摇杆输入会被当作 0，避免漂移。
     deadzone: float = 0.05
+    # 单次控制循环的 TCP 平移基础增量，单位 m；最终输出会再乘以 speed_scale。
     position_delta: float = 0.002
+    # 单次控制循环的 TCP 旋转基础增量，单位 rad；最终输出会再乘以 speed_scale。
+    rotation_delta: float = 0.01
+    # 手柄控制速度缩放系数；实际平移/旋转输出 = delta * speed_scale。
+    speed_scale: float = 3.0
+    # 夹爪打开目标位置，范围 0.0~1.0；0.0 会转换成 Robotiq position=0。
     gripper_open: float = 0.0
+    # 夹爪闭合目标位置，范围 0.0~1.0；1.0 会转换成 Robotiq position=255。
     gripper_closed: float = 1.0
-    close_gripper_button: int = 5
-    open_gripper_axis: int = 5
+    # RB 按键编号；当前用作“左摇杆 X -> TCP Rz 旋转”的修饰键。
+    enable_button: int = 5
+    # LB 按键编号；当前用作“右摇杆 -> TCP Rx/Ry 旋转”的修饰键。
+    pause_button: int = 4
+    # 右摇杆 X 轴编号；当前映射为 LB + 右摇杆左右 -> TCP Rx。
+    right_stick_x_axis: int = 3
+    # 右摇杆 Y 轴编号；当前映射为右摇杆上下 -> TCP Z，LB + 右摇杆上下 -> TCP Ry。
+    right_stick_y_axis: int = 4
+    # LT 扳机轴编号；当前映射为打开夹爪。
+    left_trigger_axis: int = 2
+    # RT 扳机轴编号；当前映射为闭合夹爪。
+    right_trigger_axis: int = 5
+    # LT/RT 触发阈值；扳机归一化后大于该值才认为按下。
     trigger_threshold: float = 0.5

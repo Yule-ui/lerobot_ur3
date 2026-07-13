@@ -226,16 +226,26 @@ class GamepadController(InputController):
         x_step_size=1.0,
         y_step_size=1.0,
         z_step_size=1.0,
+        rotation_step_size=0.01,
         deadzone=0.1,
-        close_gripper_button=5,
-        open_gripper_axis=5,
+        enable_button=5,
+        pause_button=4,
+        right_stick_x_axis=3,
+        right_stick_y_axis=4,
+        left_trigger_axis=2,
+        right_trigger_axis=5,
         trigger_threshold=0.5,
     ):
         require_package("pygame", extra="gamepad")
         super().__init__(x_step_size, y_step_size, z_step_size)
+        self.rotation_step_size = rotation_step_size
         self.deadzone = deadzone
-        self.close_gripper_button = close_gripper_button
-        self.open_gripper_axis = open_gripper_axis
+        self.enable_button = enable_button
+        self.pause_button = pause_button
+        self.right_stick_x_axis = right_stick_x_axis
+        self.right_stick_y_axis = right_stick_y_axis
+        self.left_trigger_axis = left_trigger_axis
+        self.right_trigger_axis = right_trigger_axis
         self.trigger_threshold = trigger_threshold
         self.joystick = None
         self.intervention_flag = False
@@ -252,17 +262,17 @@ class GamepadController(InputController):
 
         self.joystick = pygame.joystick.Joystick(0)
         self.joystick.init()
-        logging.info(f"Initialized gamepad: {self.joystick.get_name()}")
+        logging.info(f"已初始化手柄: {self.joystick.get_name()}")
 
-        print("Gamepad controls:")
-        print("  Left analog stick: Move in X-Y plane")
-        print("  Right analog stick (vertical): Move in Z axis")
-        print("  RB button: Close gripper")
-        print("  RT trigger: Open gripper")
-        print("  B/Circle button: Exit")
-        print("  Y/Triangle button: End episode with SUCCESS")
-        print("  A/Cross button: End episode with FAILURE")
-        print("  X/Square button: Rerecord episode")
+        print("Xbox 手柄控制说明:")
+        print("  左摇杆 X 轴 左/右: TCP X 方向平移")
+        print("  左摇杆 Y 轴 上/下: TCP Y 方向平移")
+        print("  右摇杆 Y 轴 上/下: TCP Z 方向平移")
+        print("  RB + 左摇杆 X 轴 左/右: 绕 TCP Z 轴旋转")
+        print("  LB + 右摇杆 X 轴 左/右: 绕 TCP X 轴旋转")
+        print("  LB + 右摇杆 Y 轴 上/下: 绕 TCP Y 轴旋转")
+        print("  RT: 闭合夹爪")
+        print("  LT: 打开夹爪")
 
     def stop(self):
         """Clean up pygame resources."""
@@ -274,27 +284,25 @@ class GamepadController(InputController):
 
     def update(self):
         """Process pygame events to get fresh gamepad readings."""
-        for event in pygame.event.get():
-            if event.type == pygame.JOYBUTTONDOWN:
-                if event.button == 3:
-                    self.episode_end_status = TeleopEvents.SUCCESS
-                # A button (1) for failure
-                elif event.button == 1:
-                    self.episode_end_status = TeleopEvents.FAILURE
-                # X button (0) for rerecord
-                elif event.button == 0:
-                    self.episode_end_status = TeleopEvents.RERECORD_EPISODE
-
-            # Reset episode status on button release
-            elif event.type == pygame.JOYBUTTONUP:
-                if event.button in [0, 2, 3]:
-                    self.episode_end_status = None
-
+        # 这里只刷新 pygame 事件队列，当前不绑定 episode 成功/失败/重录按键。
+        pygame.event.pump()
         self._update_continuous_button_state()
+
+    def _axis(self, axis: int) -> float:
+        if self.joystick is None or axis >= self.joystick.get_numaxes():
+            return 0.0
+        value = float(self.joystick.get_axis(axis))
+        return 0.0 if abs(value) < self.deadzone else value
+
+    def _button(self, button: int) -> bool:
+        if self.joystick is None or button >= self.joystick.get_numbuttons():
+            return False
+        return bool(self.joystick.get_button(button))
 
     def _trigger_value(self, axis: int) -> float:
         if self.joystick is None or axis >= self.joystick.get_numaxes():
             return 0.0
+        # Xbox trigger 在 pygame 中通常是 -1.0 表示松开，+1.0 表示完全按下。
         # Xbox triggers are usually reported as -1.0 released, +1.0 pressed.
         raw = float(self.joystick.get_axis(axis))
         return (raw + 1.0) / 2.0
@@ -302,40 +310,59 @@ class GamepadController(InputController):
     def _update_continuous_button_state(self) -> None:
         if self.joystick is None:
             return
-        if self.close_gripper_button < self.joystick.get_numbuttons():
-            self.close_gripper_command = bool(self.joystick.get_button(self.close_gripper_button))
-        else:
-            self.close_gripper_command = False
+        left_x = self._axis(0)
+        left_y = self._axis(1)
+        right_x = self._axis(self.right_stick_x_axis)
+        right_y = self._axis(self.right_stick_y_axis)
 
-        self.open_gripper_command = self._trigger_value(self.open_gripper_axis) > self.trigger_threshold
-        self.intervention_flag = self.close_gripper_command or self.open_gripper_command
+        # 任意摇杆、RB/LB 修饰键或扳机输入都视为人工接管。
+        self.intervention_flag = any(
+            [
+                abs(left_x) > 0.0,
+                abs(left_y) > 0.0,
+                abs(right_x) > 0.0,
+                abs(right_y) > 0.0,
+                self._button(self.enable_button),
+                self._button(self.pause_button),
+                self._trigger_value(self.left_trigger_axis) > self.trigger_threshold,
+                self._trigger_value(self.right_trigger_axis) > self.trigger_threshold,
+            ]
+        )
+
+        # RT 闭合夹爪，LT 打开夹爪；不再要求按住 RB。
+        self.close_gripper_command = self._trigger_value(self.right_trigger_axis) > self.trigger_threshold
+        self.open_gripper_command = self._trigger_value(self.left_trigger_axis) > self.trigger_threshold
 
     def get_deltas(self):
         """Get the current movement deltas from gamepad state."""
         try:
-            # Read joystick axes
-            # Left stick X and Y (typically axes 0 and 1)
-            y_input = self.joystick.get_axis(0)  # Up/Down (often inverted)
-            x_input = self.joystick.get_axis(1)  # Left/Right
+            left_x = self._axis(0)
+            left_y = self._axis(1)
+            right_x = self._axis(self.right_stick_x_axis)
+            right_y = self._axis(self.right_stick_y_axis)
+            rb_pressed = self._button(self.enable_button)
+            lb_pressed = self._button(self.pause_button)
 
-            # Right stick Y (typically axis 3 or 4)
-            z_input = self.joystick.get_axis(3)  # Up/Down for Z
+            # 左摇杆 Y 轴始终负责 TCP Y 平移；向上推时 pygame 通常返回负值，因此取反。
+            delta_y = -left_y * self.y_step_size
 
-            # Apply deadzone to avoid drift
-            x_input = 0 if abs(x_input) < self.deadzone else x_input
-            y_input = 0 if abs(y_input) < self.deadzone else y_input
-            z_input = 0 if abs(z_input) < self.deadzone else z_input
+            # 左摇杆 X 轴默认控制 TCP X；按住 RB 时切换成绕 TCP Z 轴旋转。
+            delta_x = 0.0 if rb_pressed else left_x * self.x_step_size
+            delta_rz = left_x * self.rotation_step_size if rb_pressed else 0.0
 
-            # Calculate deltas (note: may need to invert axes depending on controller)
-            delta_x = -x_input * self.x_step_size  # Forward/backward
-            delta_y = -y_input * self.y_step_size  # Left/right
-            delta_z = -z_input * self.z_step_size  # Up/down
+            # 右摇杆 Y 轴默认控制 TCP Z；按住 LB 且右摇杆 Y 有输入时切换成绕 TCP Y 轴旋转。
+            rotation_y_mode = lb_pressed and abs(right_y) > 0.0
+            delta_z = 0.0 if rotation_y_mode else -right_y * self.z_step_size
+            delta_ry = -right_y * self.rotation_step_size if rotation_y_mode else 0.0
 
-            return delta_x, delta_y, delta_z
+            # 按住 LB 且右摇杆 X 有输入时，右摇杆 X 轴控制绕 TCP X 轴旋转；未按 LB 时右摇杆 X 轴不输出。
+            delta_rx = right_x * self.rotation_step_size if lb_pressed and abs(right_x) > 0.0 else 0.0
+
+            return delta_x, delta_y, delta_z, delta_rx, delta_ry, delta_rz
 
         except pygame.error:
-            logging.error("Error reading gamepad. Is it still connected?")
-            return 0.0, 0.0, 0.0
+            logging.error("读取手柄失败。请确认手柄仍然连接。")
+            return 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 
 
 class GamepadControllerHID(InputController):
@@ -346,9 +373,14 @@ class GamepadControllerHID(InputController):
         x_step_size=1.0,
         y_step_size=1.0,
         z_step_size=1.0,
+        rotation_step_size=0.01,
         deadzone=0.1,
-        close_gripper_button=5,
-        open_gripper_axis=5,
+        enable_button=5,
+        pause_button=4,
+        right_stick_x_axis=3,
+        right_stick_y_axis=4,
+        left_trigger_axis=2,
+        right_trigger_axis=5,
         trigger_threshold=0.5,
     ):
         """
@@ -361,9 +393,14 @@ class GamepadControllerHID(InputController):
         """
         require_package("hidapi", extra="gamepad", import_name="hid")
         super().__init__(x_step_size, y_step_size, z_step_size)
+        self.rotation_step_size = rotation_step_size
         self.deadzone = deadzone
-        self.close_gripper_button = close_gripper_button
-        self.open_gripper_axis = open_gripper_axis
+        self.enable_button = enable_button
+        self.pause_button = pause_button
+        self.right_stick_x_axis = right_stick_x_axis
+        self.right_stick_y_axis = right_stick_y_axis
+        self.left_trigger_axis = left_trigger_axis
+        self.right_trigger_axis = right_trigger_axis
         self.trigger_threshold = trigger_threshold
         self.device = None
         self.device_info = None
@@ -410,9 +447,6 @@ class GamepadControllerHID(InputController):
             logging.info("Gamepad controls (HID mode):")
             logging.info("  Left analog stick: Move in X-Y plane")
             logging.info("  Right analog stick: Move in Z axis (vertical)")
-            logging.info("  Button 1/B/Circle: Exit")
-            logging.info("  Button 2/A/Cross: End episode with SUCCESS")
-            logging.info("  Button 3/X/Square: End episode with FAILURE")
 
         except OSError as e:
             logging.error(f"Error opening gamepad: {e}")
@@ -456,9 +490,6 @@ class GamepadControllerHID(InputController):
                 self.right_x = 0 if abs(self.right_x) < self.deadzone else self.right_x
                 self.right_y = 0 if abs(self.right_y) < self.deadzone else self.right_y
 
-                # Parse button states (byte 5 in the Logitech RumblePad 2)
-                buttons = data[5]
-
                 # Check if RB is pressed then the intervention flag should be set
                 self.intervention_flag = data[6] in [2, 6, 10, 14]
 
@@ -467,18 +498,6 @@ class GamepadControllerHID(InputController):
 
                 # Check if LT is pressed
                 self.close_gripper_command = data[6] in [4, 6, 12]
-
-                # Check if Y/Triangle button (bit 7) is pressed for saving
-                # Check if X/Square button (bit 5) is pressed for failure
-                # Check if A/Cross button (bit 4) is pressed for rerecording
-                if buttons & 1 << 7:
-                    self.episode_end_status = TeleopEvents.SUCCESS
-                elif buttons & 1 << 5:
-                    self.episode_end_status = TeleopEvents.FAILURE
-                elif buttons & 1 << 4:
-                    self.episode_end_status = TeleopEvents.RERECORD_EPISODE
-                else:
-                    self.episode_end_status = None
 
         except OSError as e:
             logging.error(f"Error reading from gamepad: {e}")
@@ -490,4 +509,4 @@ class GamepadControllerHID(InputController):
         delta_y = -self.left_y * self.y_step_size  # Left/right
         delta_z = -self.right_y * self.z_step_size  # Up/down
 
-        return delta_x, delta_y, delta_z
+        return delta_x, delta_y, delta_z, 0.0, 0.0, 0.0

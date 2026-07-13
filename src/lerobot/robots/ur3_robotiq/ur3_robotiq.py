@@ -15,6 +15,7 @@
 # limitations under the License.
 
 import logging
+import time
 from contextlib import suppress
 from functools import cached_property
 
@@ -28,7 +29,7 @@ from lerobot.utils.import_utils import require_package
 
 from ..robot import Robot
 from .config_ur3_robotiq import UR3RobotiqRobotConfig
-from .robotiq_modbus import RobotiqModbusGripper
+from .robotiq_modbus import RobotiqModbusError, RobotiqModbusGripper
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,14 @@ class UR3Robotiq(Robot):
             else None
         )
         self._force_hold_pose: list[float] | None = None
+        self._last_gripper_observation = {
+            "gripper.pos": 0.0,
+            "gripper.object": 0,
+            "gripper.fault": 0,
+        }
+        self._last_gripper_observation_time = 0.0
+        self._gripper_observation_period_s = 0.5
+        self._last_gripper_command: float | None = None
 
     @property
     def _joint_observation_features(self) -> dict[str, type]:
@@ -306,9 +315,20 @@ class UR3Robotiq(Robot):
         obs.update({key: value for key, value in zip(TCP_KEYS, tcp_pose, strict=True)})
 
         if self.gripper is not None:
-            obs["gripper.pos"] = self.gripper.get_position()
-            obs["gripper.object"] = self.gripper.get_object_detection()
-            obs["gripper.fault"] = self.gripper.get_fault()
+            now = time.monotonic()
+            if now - self._last_gripper_observation_time >= self._gripper_observation_period_s:
+                try:
+                    # 夹爪状态读取限频，避免 Modbus 读操作阻塞 25Hz 机械臂遥操。
+                    status = self.gripper.get_status()
+                    self._last_gripper_observation = {
+                        "gripper.pos": int(status["gPO"]) / 255.0,
+                        "gripper.object": int(status["gOBJ"]),
+                        "gripper.fault": int(status["gFLT"]),
+                    }
+                    self._last_gripper_observation_time = now
+                except RobotiqModbusError as exc:
+                    logger.warning("读取 Robotiq Modbus 状态失败，继续使用上一次夹爪状态: %s", exc)
+            obs.update(self._last_gripper_observation)
 
         for cam_name, cam in self.cameras.items():
             if getattr(self.config.cameras[cam_name], "use_rgb", True):
@@ -355,7 +375,13 @@ class UR3Robotiq(Robot):
             raise ValueError(f"Unsupported control_space: {self.config.control_space}")
 
         if self.gripper is not None and "gripper" in action:
-            sent_action["gripper"] = self.gripper.set_position(float(action["gripper"]))
+            # 只有夹爪目标变化时才写 Modbus，避免每帧占用串口导致 teleop 降频或读状态超时。
+            gripper_target = float(action["gripper"])
+            if self._last_gripper_command is None or abs(gripper_target - self._last_gripper_command) > 1e-6:
+                sent_action["gripper"] = self.gripper.set_position(gripper_target)
+                self._last_gripper_command = gripper_target
+            else:
+                sent_action["gripper"] = gripper_target
         return sent_action
 
     @check_if_not_connected
