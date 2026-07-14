@@ -122,6 +122,7 @@ from lerobot.teleoperators import (  # noqa: F401
     so_leader,
     unitree_g1,
 )
+from lerobot.teleoperators.utils import TeleopEvents
 from lerobot.utils.import_utils import register_third_party_plugins
 from lerobot.utils.robot_utils import precise_sleep
 from lerobot.utils.utils import init_logging, move_cursor_up
@@ -200,6 +201,14 @@ def teleop_loop(
 
         # Get teleop action
         raw_action = teleop.get_action()
+
+        if hasattr(teleop, "get_teleop_events"):
+            teleop_events = teleop.get_teleop_events()
+            if teleop_events.get(TeleopEvents.GO_HOME, False):
+                if not hasattr(robot, "go_home"):
+                    raise AttributeError(f"{robot} does not support go_home().")
+                robot.go_home()
+                continue
 
         # Process teleop action through pipeline
         teleop_action = teleop_action_processor((raw_action, obs))

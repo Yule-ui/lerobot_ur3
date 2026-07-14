@@ -386,6 +386,17 @@ class UR3Robotiq(Robot):
 
     @check_if_not_connected
     def go_home(self) -> None:
+        # 从实时遥操切到 moveJ 前，必须先停止当前 RTDE 控制模式。
+        # 否则 UR 控制器会报“另一个线程已经控制机器人”。
+        self._force_hold_pose = None
+        if self.config.control_space == "force":
+            with suppress(Exception):
+                self.rtde_control.forceModeStop()
+        else:
+            with suppress(Exception):
+                self.rtde_control.servoStop()
+        time.sleep(0.1)
+
         self.rtde_control.moveJ(
             self.config.home_pose,
             self.config.max_joint_velocity,

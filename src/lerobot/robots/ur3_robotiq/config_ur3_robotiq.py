@@ -72,7 +72,10 @@ class UR3RobotiqConfig:
     hold_current_pose_on_idle: bool = True
 
     # 回零/初始姿态，6 个关节角，单位 rad；顺序对应 UR3_JOINT_NAMES。
-    home_pose: list[float] = field(default_factory=lambda: [0.0, -1.57, 1.57, -1.57, -1.57, 0.0])
+    # 由角度 (76, -102, -92, 98, -87, 350) 转换得到。
+    home_pose: list[float] = field(
+        default_factory=lambda: [1.32645, -1.78024, 1.60570, -1.71042, -1.51844, 6.10865]
+    )
 
     # Robotiq 2F-140 夹爪配置：通过 USB-RS485 Modbus RTU 直接控制，不依赖 URCap socket。
     # 是否启用夹爪；False 时只控制 UR3 机械臂，不连接 Modbus 夹爪。

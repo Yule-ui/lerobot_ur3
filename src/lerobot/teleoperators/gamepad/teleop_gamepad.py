@@ -93,6 +93,7 @@ class GamepadTeleop(Teleoperator):
             deadzone=self.config.deadzone,
             enable_button=self.config.enable_button,
             pause_button=self.config.pause_button,
+            home_button=self.config.home_button,
             right_stick_x_axis=self.config.right_stick_x_axis,
             right_stick_y_axis=self.config.right_stick_y_axis,
             left_trigger_axis=self.config.left_trigger_axis,
@@ -146,6 +147,7 @@ class GamepadTeleop(Teleoperator):
                 TeleopEvents.TERMINATE_EPISODE: False,
                 TeleopEvents.SUCCESS: False,
                 TeleopEvents.RERECORD_EPISODE: False,
+                TeleopEvents.GO_HOME: False,
             }
 
         # Update gamepad state to get fresh inputs
@@ -162,12 +164,14 @@ class GamepadTeleop(Teleoperator):
         ]
         success = episode_end_status == TeleopEvents.SUCCESS
         rerecord_episode = episode_end_status == TeleopEvents.RERECORD_EPISODE
+        go_home = self.gamepad.consume_go_home_command()
 
         return {
             TeleopEvents.IS_INTERVENTION: is_intervention,
             TeleopEvents.TERMINATE_EPISODE: terminate_episode,
             TeleopEvents.SUCCESS: success,
             TeleopEvents.RERECORD_EPISODE: rerecord_episode,
+            TeleopEvents.GO_HOME: go_home,
         }
 
     def disconnect(self) -> None:

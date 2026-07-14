@@ -42,6 +42,8 @@ class GamepadTeleopConfig(TeleoperatorConfig):
     enable_button: int = 5
     # LB 按键编号；当前用作“右摇杆 -> TCP Rx/Ry 旋转”的修饰键。
     pause_button: int = 4
+    # Y 按键编号；当前映射为回到 UR3 配置中的 home_pose。
+    home_button: int = 3
     # 右摇杆 X 轴编号；当前映射为 LB + 右摇杆左右 -> TCP Rx。
     right_stick_x_axis: int = 3
     # 右摇杆 Y 轴编号；当前映射为右摇杆上下 -> TCP Z，LB + 右摇杆上下 -> TCP Ry。

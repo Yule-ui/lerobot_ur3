@@ -53,6 +53,7 @@ class InputController:
         self.intervention_flag = False
         self.open_gripper_command = False
         self.close_gripper_command = False
+        self.go_home_command = False
 
     def start(self):
         """Start the controller and initialize resources."""
@@ -102,6 +103,12 @@ class InputController:
             return "open"
         elif self.close_gripper_command:
             return "close"
+
+    def consume_go_home_command(self) -> bool:
+        """Return and clear the one-shot home command."""
+        command = self.go_home_command
+        self.go_home_command = False
+        return command
 
 
 class KeyboardController(InputController):
@@ -230,6 +237,7 @@ class GamepadController(InputController):
         deadzone=0.1,
         enable_button=5,
         pause_button=4,
+        home_button=3,
         right_stick_x_axis=3,
         right_stick_y_axis=4,
         left_trigger_axis=2,
@@ -242,6 +250,7 @@ class GamepadController(InputController):
         self.deadzone = deadzone
         self.enable_button = enable_button
         self.pause_button = pause_button
+        self.home_button = home_button
         self.right_stick_x_axis = right_stick_x_axis
         self.right_stick_y_axis = right_stick_y_axis
         self.left_trigger_axis = left_trigger_axis
@@ -273,6 +282,7 @@ class GamepadController(InputController):
         print("  LB + 右摇杆 Y 轴 上/下: 绕 TCP Y 轴旋转")
         print("  RT: 闭合夹爪")
         print("  LT: 打开夹爪")
+        print("  Y: 回到 home_pose")
 
     def stop(self):
         """Clean up pygame resources."""
@@ -284,8 +294,9 @@ class GamepadController(InputController):
 
     def update(self):
         """Process pygame events to get fresh gamepad readings."""
-        # 这里只刷新 pygame 事件队列，当前不绑定 episode 成功/失败/重录按键。
-        pygame.event.pump()
+        for event in pygame.event.get():
+            if event.type == pygame.JOYBUTTONDOWN and event.button == self.home_button:
+                self.go_home_command = True
         self._update_continuous_button_state()
 
     def _axis(self, axis: int) -> float:
@@ -377,6 +388,7 @@ class GamepadControllerHID(InputController):
         deadzone=0.1,
         enable_button=5,
         pause_button=4,
+        home_button=3,
         right_stick_x_axis=3,
         right_stick_y_axis=4,
         left_trigger_axis=2,
@@ -397,6 +409,7 @@ class GamepadControllerHID(InputController):
         self.deadzone = deadzone
         self.enable_button = enable_button
         self.pause_button = pause_button
+        self.home_button = home_button
         self.right_stick_x_axis = right_stick_x_axis
         self.right_stick_y_axis = right_stick_y_axis
         self.left_trigger_axis = left_trigger_axis
