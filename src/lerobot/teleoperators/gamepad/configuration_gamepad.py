@@ -44,6 +44,12 @@ class GamepadTeleopConfig(TeleoperatorConfig):
     pause_button: int = 4
     # Y 按键编号；当前映射为回到 UR3 配置中的 home_pose。
     home_button: int = 3
+    # A 按键编号；录制时用于提前结束当前 episode，保存并进入下一条。
+    end_episode_button: int = 0
+    # X 按键编号；录制时用于放弃当前 episode，并重新录这一条。
+    rerecord_episode_button: int = 2
+    # B 按键编号；录制时用于停止整个录制任务。
+    stop_recording_button: int = 1
     # 右摇杆 X 轴编号；当前映射为 LB + 右摇杆左右 -> TCP Rx。
     right_stick_x_axis: int = 3
     # 右摇杆 Y 轴编号；当前映射为右摇杆上下 -> TCP Z，LB + 右摇杆上下 -> TCP Ry。

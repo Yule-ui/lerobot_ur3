@@ -261,10 +261,31 @@ class UR3Robotiq(Robot):
         else:
             raise ValueError(f"Unsupported reference_frame: {self.config.reference_frame}")
 
+        if self.config.min_tcp_z is not None:
+            target_position[2] = max(float(self.config.min_tcp_z), float(target_position[2]))
+        if self.config.max_tcp_z is not None:
+            target_position[2] = min(float(self.config.max_tcp_z), float(target_position[2]))
+
         target_transform = np.eye(4)
         target_transform[:3, :3] = target_rotation
         target_transform[:3, 3] = target_position
         return self._transform_to_pose(target_transform)
+
+    def _resolve_gripper_target(self, gripper_value: float) -> float:
+        """把策略输出的 gripper 连续值解析为稳定的夹爪目标。"""
+        target = max(0.0, min(1.0, float(gripper_value)))
+        if not self.config.gripper_binary_control:
+            return target
+
+        # 使用滞回阈值：只有明显超过开/闭阈值才切换状态，中间区域保持上一次命令。
+        # 这样 ACT 在 0.4~0.6 附近的回归抖动不会让夹爪在搬运阶段自动张开。
+        if target >= self.config.gripper_close_threshold:
+            return 1.0
+        if target <= self.config.gripper_open_threshold:
+            return 0.0
+        if self._last_gripper_command is not None:
+            return self._last_gripper_command
+        return 0.0
 
     def _force_target_from_tcp_action(
         self, action: dict[str, float], current_tcp_pose: list[float] | None = None
@@ -376,7 +397,7 @@ class UR3Robotiq(Robot):
 
         if self.gripper is not None and "gripper" in action:
             # 只有夹爪目标变化时才写 Modbus，避免每帧占用串口导致 teleop 降频或读状态超时。
-            gripper_target = float(action["gripper"])
+            gripper_target = self._resolve_gripper_target(float(action["gripper"]))
             if self._last_gripper_command is None or abs(gripper_target - self._last_gripper_command) > 1e-6:
                 sent_action["gripper"] = self.gripper.set_position(gripper_target)
                 self._last_gripper_command = gripper_target

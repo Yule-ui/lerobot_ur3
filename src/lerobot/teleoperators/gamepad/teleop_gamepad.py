@@ -94,6 +94,9 @@ class GamepadTeleop(Teleoperator):
             enable_button=self.config.enable_button,
             pause_button=self.config.pause_button,
             home_button=self.config.home_button,
+            end_episode_button=self.config.end_episode_button,
+            rerecord_episode_button=self.config.rerecord_episode_button,
+            stop_recording_button=self.config.stop_recording_button,
             right_stick_x_axis=self.config.right_stick_x_axis,
             right_stick_y_axis=self.config.right_stick_y_axis,
             left_trigger_axis=self.config.left_trigger_axis,
@@ -148,6 +151,8 @@ class GamepadTeleop(Teleoperator):
                 TeleopEvents.SUCCESS: False,
                 TeleopEvents.RERECORD_EPISODE: False,
                 TeleopEvents.GO_HOME: False,
+                TeleopEvents.END_EPISODE: False,
+                TeleopEvents.STOP_RECORDING: False,
             }
 
         # Update gamepad state to get fresh inputs
@@ -163,8 +168,13 @@ class GamepadTeleop(Teleoperator):
             TeleopEvents.FAILURE,
         ]
         success = episode_end_status == TeleopEvents.SUCCESS
-        rerecord_episode = episode_end_status == TeleopEvents.RERECORD_EPISODE
+        rerecord_episode = (
+            episode_end_status == TeleopEvents.RERECORD_EPISODE
+            or self.gamepad.consume_rerecord_episode_command()
+        )
         go_home = self.gamepad.consume_go_home_command()
+        end_episode = self.gamepad.consume_end_episode_command()
+        stop_recording = self.gamepad.consume_stop_recording_command()
 
         return {
             TeleopEvents.IS_INTERVENTION: is_intervention,
@@ -172,6 +182,8 @@ class GamepadTeleop(Teleoperator):
             TeleopEvents.SUCCESS: success,
             TeleopEvents.RERECORD_EPISODE: rerecord_episode,
             TeleopEvents.GO_HOME: go_home,
+            TeleopEvents.END_EPISODE: end_episode,
+            TeleopEvents.STOP_RECORDING: stop_recording,
         }
 
     def disconnect(self) -> None:

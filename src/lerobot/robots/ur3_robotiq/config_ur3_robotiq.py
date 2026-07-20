@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 
 from lerobot.cameras import CameraConfig
+from lerobot.cameras.realsense import RealSenseCameraConfig
 
 from ..config import RobotConfig
 
@@ -42,6 +43,10 @@ class UR3RobotiqConfig:
     max_tcp_delta: float = 0.01
     # 单次控制循环允许的最大 TCP 姿态增量，单位 rad；用于限制旋转输入过大。
     max_rotation_delta: float = 0.05
+    # TCP Z 方向安全下限，单位 m；None 表示不启用。用于防止策略把末端压到桌面。
+    min_tcp_z: float | None = None
+    # TCP Z 方向安全上限，单位 m；None 表示不启用。通常调试桌面任务时可以先不设置。
+    max_tcp_z: float | None = None
     # servoL/moveL 的目标 TCP 速度，单位 m/s。
     tcp_velocity: float = 0.15
     # servoL/moveL 的目标 TCP 加速度，单位 m/s^2。
@@ -72,9 +77,9 @@ class UR3RobotiqConfig:
     hold_current_pose_on_idle: bool = True
 
     # 回零/初始姿态，6 个关节角，单位 rad；顺序对应 UR3_JOINT_NAMES。
-    # 由角度 (76, -102, -92, 98, -87, 350) 转换得到。
+    # 由角度 (66, -120, 78, -90, -74, 340) 转换得到。
     home_pose: list[float] = field(
-        default_factory=lambda: [1.32645, -1.78024, 1.60570, -1.71042, -1.51844, 6.10865]
+        default_factory=lambda: [1.15192, -2.09440, 1.36136, -1.57080, -1.29154, 5.93412]
     )
 
     # Robotiq 2F-140 夹爪配置：通过 USB-RS485 Modbus RTU 直接控制，不依赖 URCap socket。
@@ -90,6 +95,13 @@ class UR3RobotiqConfig:
     gripper_speed: int = 255
     # 夹爪夹持力，范围 0~255；数值越大夹持力越大。
     gripper_force: int = 255
+    # 是否把策略输出的连续 gripper 值转换为二值开/闭命令。
+    # ACT 是回归模型，直接把 0~1 连续值发给夹爪容易在抓取后漂到半开，因此默认启用。
+    gripper_binary_control: bool = True
+    # gripper 输出大于等于该阈值时锁定为闭合。
+    gripper_close_threshold: float = 0.65
+    # gripper 输出小于等于该阈值时锁定为打开。
+    gripper_open_threshold: float = 0.35
 
     # 错误处理策略
     # 是否在连接断开后自动重连；当前主要是预留策略位，具体行为取决于 robot 实现。
@@ -97,8 +109,20 @@ class UR3RobotiqConfig:
     # 遇到错误时是否抛出异常；True 便于调试，False 可用于更宽松的在线运行。
     raise_exception: bool = True
 
-    # 相机配置字典；key 是相机名称，value 是 CameraConfig，例如 wrist D435 RGB 640x480@30。
-    cameras: dict[str, CameraConfig] = field(default_factory=dict)
+    # 相机配置字典；key 是相机名称，value 是 CameraConfig。
+    # camera_wrist: Intel RealSense D455，序列号 327522300658，RGB 640x480@30。
+    cameras: dict[str, CameraConfig] = field(
+        default_factory=lambda: {
+            "camera_wrist": RealSenseCameraConfig(
+                serial_number_or_name="327522300658",
+                width=640,
+                height=480,
+                fps=30,
+                use_rgb=True,
+                use_depth=False,
+            )
+        }
+    )
 
 
 @RobotConfig.register_subclass("ur3_robotiq")

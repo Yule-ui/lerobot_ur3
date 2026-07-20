@@ -153,6 +153,7 @@ from lerobot.teleoperators import (  # noqa: F401
     unitree_g1,
 )
 from lerobot.teleoperators.keyboard import KeyboardTeleop
+from lerobot.teleoperators.utils import TeleopEvents
 from lerobot.utils.constants import ACTION, OBS_STR
 from lerobot.utils.feature_utils import build_dataset_frame, combine_feature_dicts
 from lerobot.utils.import_utils import register_third_party_plugins
@@ -302,6 +303,22 @@ def record_loop(
             act = teleop.get_action()
             if robot.name == "unitree_g1":
                 teleop.send_feedback(obs)
+
+            if hasattr(teleop, "get_teleop_events"):
+                teleop_events = teleop.get_teleop_events()
+                if teleop_events.get(TeleopEvents.STOP_RECORDING, False):
+                    events["stop_recording"] = True
+                    break
+                if teleop_events.get(TeleopEvents.RERECORD_EPISODE, False):
+                    events["rerecord_episode"] = True
+                    break
+                if teleop_events.get(TeleopEvents.END_EPISODE, False):
+                    break
+                if teleop_events.get(TeleopEvents.GO_HOME, False):
+                    if not hasattr(robot, "go_home"):
+                        raise AttributeError(f"{robot} does not support go_home().")
+                    robot.go_home()
+                    continue
 
             # Applies a pipeline to the raw teleop action, default is IdentityProcessor
             act_processed_teleop = teleop_action_processor((act, obs))

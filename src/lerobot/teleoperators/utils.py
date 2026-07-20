@@ -32,6 +32,8 @@ class TeleopEvents(Enum):
     IS_INTERVENTION = "is_intervention"
     TERMINATE_EPISODE = "terminate_episode"
     GO_HOME = "go_home"
+    END_EPISODE = "end_episode"
+    STOP_RECORDING = "stop_recording"
 
 
 def make_teleoperator_from_config(config: TeleoperatorConfig) -> "Teleoperator":

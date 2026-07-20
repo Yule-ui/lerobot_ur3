@@ -238,6 +238,15 @@ def build_rollout_context(
     robot.connect()
     logger.info("Robot connected: %s", robot.name)
 
+    if cfg.start_from_home:
+        go_home = getattr(robot, "go_home", None)
+        if callable(go_home):
+            logger.info("Moving robot to home position before rollout...")
+            go_home()
+            logger.info("Robot reached home position")
+        else:
+            logger.warning("start_from_home=true, but robot %s does not implement go_home()", robot.name)
+
     # Store the initial joint positions so we can return to a safe pose on shutdown.
     initial_obs = robot.get_observation()
     initial_position = {k: v for k, v in initial_obs.items() if k.endswith(".pos")}
@@ -269,9 +278,8 @@ def build_rollout_context(
     #         )
 
     # --- 4. Features + action-key reconciliation ---------------------
-    # TODO(Steven):Only ``.pos`` joint features are routed to the policy as state and as the
-    # action target; velocity and torque channels (when present) are kept in
-    # the raw observation but excluded from the policy-facing tensors.
+    # 默认只把浮点观测送进 policy，排除 gripper.object / gripper.fault 这类离散状态。
+    # UR3 的训练数据包含 tcp.x/tcp.y/...，这些字段不是 ".pos" 结尾，不能按关节机器人逻辑过滤掉。
     all_obs_features = robot.observation_features
     # ``observation_features`` values are either a tuple (camera shape) or the
     # ``float`` type itself used as a sentinel for scalar motor features —
@@ -279,9 +287,12 @@ def build_rollout_context(
     observation_features_hw = {
         k: v
         for k, v in all_obs_features.items()
-        if isinstance(v, tuple) or (v is float and k.endswith(".pos"))
+        if isinstance(v, tuple) or v is float
     }
-    action_features_hw = {k: v for k, v in robot.action_features.items() if k.endswith(".pos")}
+    pos_action_features = {k: v for k, v in robot.action_features.items() if k.endswith(".pos")}
+    # UR3 使用 delta_x/delta_y/... 的 TCP 增量动作，不存在 ".pos" 动作键。
+    # 如果过滤结果为空，保留机器人声明的全部动作特征，确保和训练集 action 维度一致。
+    action_features_hw = pos_action_features or dict(robot.action_features)
 
     # The action side is always needed: sync inference reads action names from
     # ``dataset_features[ACTION]`` to map policy tensors back to robot actions.

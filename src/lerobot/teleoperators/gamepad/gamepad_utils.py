@@ -54,6 +54,9 @@ class InputController:
         self.open_gripper_command = False
         self.close_gripper_command = False
         self.go_home_command = False
+        self.end_episode_command = False
+        self.rerecord_episode_command = False
+        self.stop_recording_command = False
 
     def start(self):
         """Start the controller and initialize resources."""
@@ -108,6 +111,24 @@ class InputController:
         """Return and clear the one-shot home command."""
         command = self.go_home_command
         self.go_home_command = False
+        return command
+
+    def consume_end_episode_command(self) -> bool:
+        """Return and clear the one-shot end-episode command."""
+        command = self.end_episode_command
+        self.end_episode_command = False
+        return command
+
+    def consume_rerecord_episode_command(self) -> bool:
+        """Return and clear the one-shot rerecord-episode command."""
+        command = self.rerecord_episode_command
+        self.rerecord_episode_command = False
+        return command
+
+    def consume_stop_recording_command(self) -> bool:
+        """Return and clear the one-shot stop-recording command."""
+        command = self.stop_recording_command
+        self.stop_recording_command = False
         return command
 
 
@@ -238,6 +259,9 @@ class GamepadController(InputController):
         enable_button=5,
         pause_button=4,
         home_button=3,
+        end_episode_button=0,
+        rerecord_episode_button=2,
+        stop_recording_button=1,
         right_stick_x_axis=3,
         right_stick_y_axis=4,
         left_trigger_axis=2,
@@ -251,6 +275,9 @@ class GamepadController(InputController):
         self.enable_button = enable_button
         self.pause_button = pause_button
         self.home_button = home_button
+        self.end_episode_button = end_episode_button
+        self.rerecord_episode_button = rerecord_episode_button
+        self.stop_recording_button = stop_recording_button
         self.right_stick_x_axis = right_stick_x_axis
         self.right_stick_y_axis = right_stick_y_axis
         self.left_trigger_axis = left_trigger_axis
@@ -283,6 +310,9 @@ class GamepadController(InputController):
         print("  RT: 闭合夹爪")
         print("  LT: 打开夹爪")
         print("  Y: 回到 home_pose")
+        print("  A: 录制时提前结束当前 episode")
+        print("  X: 录制时放弃并重录当前 episode")
+        print("  B: 录制时停止整个录制任务")
 
     def stop(self):
         """Clean up pygame resources."""
@@ -297,6 +327,12 @@ class GamepadController(InputController):
         for event in pygame.event.get():
             if event.type == pygame.JOYBUTTONDOWN and event.button == self.home_button:
                 self.go_home_command = True
+            elif event.type == pygame.JOYBUTTONDOWN and event.button == self.end_episode_button:
+                self.end_episode_command = True
+            elif event.type == pygame.JOYBUTTONDOWN and event.button == self.rerecord_episode_button:
+                self.rerecord_episode_command = True
+            elif event.type == pygame.JOYBUTTONDOWN and event.button == self.stop_recording_button:
+                self.stop_recording_command = True
         self._update_continuous_button_state()
 
     def _axis(self, axis: int) -> float:
@@ -354,17 +390,18 @@ class GamepadController(InputController):
             rb_pressed = self._button(self.enable_button)
             lb_pressed = self._button(self.pause_button)
 
-            # 左摇杆 Y 轴始终负责 TCP Y 平移；向上推时 pygame 通常返回负值，因此取反。
-            delta_y = -left_y * self.y_step_size
+            # 左摇杆 Y 轴始终负责 TCP Y 平移；按当前 UR3 TCP Y 方向取正。
+            delta_y = left_y * self.y_step_size
 
             # 左摇杆 X 轴默认控制 TCP X；按住 RB 时切换成绕 TCP Z 轴旋转。
-            delta_x = 0.0 if rb_pressed else left_x * self.x_step_size
-            delta_rz = left_x * self.rotation_step_size if rb_pressed else 0.0
+            # pygame 中左摇杆向右通常为正值；这里取反以匹配当前 UR3 TCP X 方向。
+            delta_x = 0.0 if rb_pressed else -left_x * self.x_step_size
+            delta_rz = -left_x * self.rotation_step_size if rb_pressed else 0.0
 
             # 右摇杆 Y 轴默认控制 TCP Z；按住 LB 且右摇杆 Y 有输入时切换成绕 TCP Y 轴旋转。
             rotation_y_mode = lb_pressed and abs(right_y) > 0.0
             delta_z = 0.0 if rotation_y_mode else -right_y * self.z_step_size
-            delta_ry = -right_y * self.rotation_step_size if rotation_y_mode else 0.0
+            delta_ry = right_y * self.rotation_step_size if rotation_y_mode else 0.0
 
             # 按住 LB 且右摇杆 X 有输入时，右摇杆 X 轴控制绕 TCP X 轴旋转；未按 LB 时右摇杆 X 轴不输出。
             delta_rx = right_x * self.rotation_step_size if lb_pressed and abs(right_x) > 0.0 else 0.0
@@ -389,6 +426,9 @@ class GamepadControllerHID(InputController):
         enable_button=5,
         pause_button=4,
         home_button=3,
+        end_episode_button=0,
+        rerecord_episode_button=2,
+        stop_recording_button=1,
         right_stick_x_axis=3,
         right_stick_y_axis=4,
         left_trigger_axis=2,
@@ -410,6 +450,9 @@ class GamepadControllerHID(InputController):
         self.enable_button = enable_button
         self.pause_button = pause_button
         self.home_button = home_button
+        self.end_episode_button = end_episode_button
+        self.rerecord_episode_button = rerecord_episode_button
+        self.stop_recording_button = stop_recording_button
         self.right_stick_x_axis = right_stick_x_axis
         self.right_stick_y_axis = right_stick_y_axis
         self.left_trigger_axis = left_trigger_axis

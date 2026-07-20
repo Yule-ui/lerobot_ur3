@@ -242,6 +242,10 @@ class RolloutConfig:
     rename_map: dict[str, str] = field(default_factory=dict)
 
     # Hardware teardown
+    # When True, call robot.go_home() immediately after connecting and before
+    # capturing the rollout initial observation.  Robots that do not implement
+    # go_home() ignore this option.
+    start_from_home: bool = True
     # When True (default), smoothly interpolate the robot back to the joint
     # positions captured at startup before disconnecting.  Set to False to
     # leave the robot in its final achieved pose at shutdown.
