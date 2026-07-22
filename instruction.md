@@ -178,7 +178,7 @@ PY
   --wandb.mode=offline
   
   
-  8. 测试
+  8. 推理测试
  
   python -m lerobot.scripts.lerobot_rollout \
     --strategy.type=base \
@@ -217,4 +217,173 @@ PY
 
 
 
+双相机流程：
+1：采集数据
+  python -m lerobot.scripts.lerobot_record \
+    --robot.type=ur3_robotiq \
+    --robot.robot_ip=192.168.1.10 \
+    --robot.use_gripper=true \
+    --robot.control_space=position \
+    --robot.reference_frame=base \
+    --teleop.type=gamepad \
+    --dataset.root=/home/robot/lerobot/dataset/table_pick_place_dual_cam \
+    --dataset.repo_id=local/table_pick_place_dual_cam \
+    --dataset.single_task="Pick up the blue doll from the table and place it into the box." \
+    --dataset.num_episodes=10 \
+    --dataset.episode_time_s=300 \
+    --dataset.reset_time_s=5 \
+    --dataset.fps=25 \
+    --dataset.push_to_hub=false \
+    --dataset.video=true \
+    --display_data=false \
+    --play_sounds=false  \
+    --resume=true
+    
+ 2.检查视频参数：
+     vlc /home/robot/lerobot/dataset/table_pick_place_dual_cam/videos/observation.images.camera_global/chunk-000/file-000.mp4
+     vlc /home/robot/lerobot/dataset/table_pick_place_dual_cam/videos/observation.images.camera_wrist/chunk-000/file-000.mp4
+
+检查视频是否正常
+export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH"
+
+python - <<'PY'
+from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+root = "/home/robot/lerobot/dataset/table_pick_place_dual_cam"
+repo_id = "local/table_pick_place_dual_cam"
+
+ds = LeRobotDataset(repo_id=repo_id, root=root)
+
+print("episodes:", ds.meta.total_episodes)
+print("frames:", ds.meta.total_frames)
+print("fps:", ds.meta.fps)
+print("features:", ds.features.keys())
+print("camera keys:", ds.meta.camera_keys)
+
+expected_cameras = [
+    "observation.images.camera_wrist",
+    "observation.images.camera_global",
+]
+
+missing = [key for key in expected_cameras if key not in ds.features]
+if missing:
+    raise KeyError(f"missing expected camera features: {missing}")
+
+indices = [0, len(ds) // 2, len(ds) - 1]
+
+for i in indices:
+    sample = ds[i]
+    print(f"\nframe {i}: timestamp={sample['timestamp']}")
+    for key in expected_cameras:
+        img = sample[key]
+        print(f"  {key}: image shape={tuple(img.shape)}, dtype={img.dtype}")
+
+PY
+
+3.删除指定eposides
+ 
+  python -m lerobot.scripts.lerobot_edit_dataset \
+    --repo_id=local/table_pick_place_clean \
+    --root=/home/robot/lerobot/dataset/table_pick_place_dual_cam \
+    --new_repo_id=local/table_pick_place_dual_cam_clean \
+    --new_root=/home/robot/lerobot/dataset/table_pick_place_dual_cam_clean \
+    --operation.type=delete_episodes \
+    --operation.episode_indices="[3]"
+   
+  注意：episode 从 0 开始编号。
+  第 1 条是 [0]，第 2 条是 [1]，第 4 条是 [3]。
+如果你不确定要删哪一条，先查看每条 episode 信息：
+
+4.远端训练
+  conda activate lerobot_ur3
+  cd ~/dyll/lerobot
+  source .venv/bin/activate
+  export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH"  （没加入到bashrc）
+
+  export NCCL_P2P_DISABLE=1
+  export NCCL_IB_DISABLE=1
+
+
+  RUN_NAME="table_pick_place_dual_cam_act_120eps_$(date +%Y%m%d_%H%M%S)"
+  OUT_DIR=/home/ubuntu/dyll/lerobot/outputs/train/$RUN_NAME
+ 
+  CUDA_VISIBLE_DEVICES=0 python -m lerobot.scripts.lerobot_train \
+    --dataset.repo_id=local/table_pick_place_dual_cam \
+    --dataset.root=/home/ubuntu/dyll/lerobot/dataset/table_pick_place_dual_cam \
+    --dataset.eval_split=0.1 \
+    --policy.type=act \
+    --policy.device=cuda \
+    --policy.push_to_hub=false \
+    --output_dir="$OUT_DIR" \
+    --job_name="$RUN_NAME" \
+    --steps=80000 \
+    --batch_size=16 \
+    --num_workers=8 \
+    --eval_steps=2000 \
+    --save_freq=10000 \
+    --log_freq=100 \
+    --env_eval_freq=0 \
+    --policy.chunk_size=50 \
+    --policy.n_action_steps=25 
+
+
+
+备注：
+Accelerate/NCCL 检测到了 4000 系多卡环境，需要禁用 P2P 和 IB。
+在训练命令前加这两行即可：
+  export NCCL_P2P_DISABLE=1
+  export NCCL_IB_DISABLE=1
+ 
+5.本地推理：
+  python -m lerobot.scripts.lerobot_rollout \
+    --strategy.type=base \
+    --policy.path=/home/robot/lerobot/outputs/train/table_pick_place_dual_cam_act_70eps/checkpoints/last/pretrained_model \
+    --policy.n_action_steps=40 \
+    --robot.type=ur3_robotiq \
+    --robot.robot_ip=192.168.1.10 \
+    --robot.use_gripper=true \
+    --robot.control_space=position \
+    --robot.reference_frame=base \
+    --fps=15 \
+    --duration=80 \
+    --robot.gripper_close_threshold=0.35 \
+    --robot.gripper_open_threshold=0.15 \
+     --robot.min_tcp_z=-0.15 \
+    --task="Pick up the blue doll from the table and place it into the box." \
+    --display_data=false \
+    --return_to_initial_position=false \
+    --device=cuda
+
+
+  export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH"
+  python -m lerobot.scripts.lerobot_rollout \
+    --strategy.type=base \
+    --policy.path=/home/robot/lerobot/outputs/train/table_pick_place_dual_cam_act_120eps/checkpoints/last/pretrained_model \
+    --policy.n_action_steps=40 \
+    --robot.type=ur3_robotiq \
+    --robot.robot_ip=192.168.1.10 \
+    --robot.use_gripper=true \
+    --robot.control_space=position \
+    --robot.reference_frame=base \
+    --robot.min_tcp_z=-0.15 \
+    --robot.gripper_close_threshold=0.55 \
+    --robot.gripper_open_threshold=0.35 \
+    --fps=15 \
+    --duration=30 \
+    --task="Pick up the blue doll from the table and place it into the box." \
+    --display_data=false \
+    --return_to_initial_position=false \
+    --device=cuda
+
+6.把数据集复制到服务器上
+ 
+  rsync -avh --progress \
+    -e 'ssh -p 2222' \
+    --exclude='.git/' \
+    --exclude='.venv/' \
+    --exclude='dataset/' \
+    --exclude='outputs/' \
+    --exclude='pycache/' \
+    /home/robot/lerobot/ \     源地址
+    ubuntu@100.84.24.15:~/dyll/lerobot/  目标地址
 

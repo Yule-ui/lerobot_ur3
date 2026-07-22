@@ -238,6 +238,15 @@ class RolloutConfig:
     # Use vocal synthesis to read events
     play_sounds: bool = True
     resume: bool = False
+    # Stop base rollout automatically after a pick-place style gripper sequence:
+    # first see a close command, then see an open command for a short dwell time.
+    # This is useful for policy rollouts with side-channel camera video recording.
+    stop_on_gripper_release: bool = False
+    stop_gripper_action_key: str = "gripper"
+    stop_gripper_close_threshold: float = 0.55
+    stop_gripper_open_threshold: float = 0.35
+    stop_gripper_release_dwell_s: float = 2.5
+    stop_gripper_min_runtime_s: float = 3.0
     # Rename map for mapping robot/dataset observation keys to policy keys
     rename_map: dict[str, str] = field(default_factory=dict)
 

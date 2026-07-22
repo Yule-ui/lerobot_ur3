@@ -353,7 +353,7 @@ class UR3Robotiq(Robot):
 
         for cam_name, cam in self.cameras.items():
             if getattr(self.config.cameras[cam_name], "use_rgb", True):
-                obs[cam_name] = cam.read_latest()
+                obs[cam_name] = cam.read_latest(max_age_ms=self.config.camera_max_age_ms)
             if getattr(self.config.cameras[cam_name], "use_depth", False):
                 obs[f"{cam_name}_depth"] = cam.read_latest_depth()
 

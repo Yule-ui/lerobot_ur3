@@ -40,7 +40,7 @@ class UR3RobotiqConfig:
     # TCP 增量参考坐标系。"base" 表示基坐标系；如果代码支持其他值，可扩展为 TCP/local 坐标系。
     reference_frame: str = "base"
     # 单次控制循环允许的最大 TCP 平移增量，单位 m；用于限制遥操输入过大。
-    max_tcp_delta: float = 0.01
+    max_tcp_delta: float = 0.02
     # 单次控制循环允许的最大 TCP 姿态增量，单位 rad；用于限制旋转输入过大。
     max_rotation_delta: float = 0.05
     # TCP Z 方向安全下限，单位 m；None 表示不启用。用于防止策略把末端压到桌面。
@@ -48,9 +48,9 @@ class UR3RobotiqConfig:
     # TCP Z 方向安全上限，单位 m；None 表示不启用。通常调试桌面任务时可以先不设置。
     max_tcp_z: float | None = None
     # servoL/moveL 的目标 TCP 速度，单位 m/s。
-    tcp_velocity: float = 0.15
+    tcp_velocity: float = 0.20
     # servoL/moveL 的目标 TCP 加速度，单位 m/s^2。
-    tcp_acceleration: float = 0.15
+    tcp_acceleration: float = 0.20
     # forceMode 的任务坐标系，格式为 [x, y, z, rx, ry, rz]；通常全 0 表示使用基准任务帧。
     force_mode_task_frame: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     # forceMode 类型；UR 中常用 2 表示力坐标系按任务帧解释。
@@ -108,9 +108,12 @@ class UR3RobotiqConfig:
     auto_reconnect: bool = False
     # 遇到错误时是否抛出异常；True 便于调试，False 可用于更宽松的在线运行。
     raise_exception: bool = True
+    # 读取相机最新帧时允许的最大帧龄，单位 ms。策略推理较慢时 500ms 默认值容易误报过期。
+    camera_max_age_ms: int = 2000
 
     # 相机配置字典；key 是相机名称，value 是 CameraConfig。
     # camera_wrist: Intel RealSense D455，序列号 327522300658，RGB 640x480@30。
+    # camera_global: Intel RealSense D435I，序列号 250222072330，RGB 640x480@30。
     cameras: dict[str, CameraConfig] = field(
         default_factory=lambda: {
             "camera_wrist": RealSenseCameraConfig(
@@ -120,7 +123,15 @@ class UR3RobotiqConfig:
                 fps=30,
                 use_rgb=True,
                 use_depth=False,
-            )
+            ),
+            "camera_global": RealSenseCameraConfig(
+                serial_number_or_name="250222072330",
+                width=640,
+                height=480,
+                fps=30,
+                use_rgb=True,
+                use_depth=False,
+            ),
         }
     )
 

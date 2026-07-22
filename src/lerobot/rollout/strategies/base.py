@@ -39,6 +39,54 @@ class BaseStrategy(RolloutStrategy):
         self._init_engine(ctx)
         logger.info("Base strategy ready")
 
+    @staticmethod
+    def _update_gripper_completion_state(
+        cfg,
+        action_dict: dict | None,
+        elapsed_s: float,
+        close_seen: bool,
+        release_since_s: float | None,
+    ) -> tuple[bool, float | None, bool]:
+        """Return updated gripper completion state and whether rollout should stop."""
+        if not cfg.stop_on_gripper_release or action_dict is None:
+            return close_seen, release_since_s, False
+
+        if elapsed_s < cfg.stop_gripper_min_runtime_s:
+            return close_seen, release_since_s, False
+
+        if cfg.stop_gripper_action_key not in action_dict:
+            return close_seen, release_since_s, False
+
+        gripper_value = float(action_dict[cfg.stop_gripper_action_key])
+        if gripper_value >= cfg.stop_gripper_close_threshold:
+            if not close_seen:
+                logger.info(
+                    "Auto-stop gripper close detected: %s=%.3f >= %.3f",
+                    cfg.stop_gripper_action_key,
+                    gripper_value,
+                    cfg.stop_gripper_close_threshold,
+                )
+            return True, None, False
+
+        if close_seen and gripper_value <= cfg.stop_gripper_open_threshold:
+            if release_since_s is None:
+                logger.info(
+                    "Auto-stop gripper release candidate: %s=%.3f <= %.3f",
+                    cfg.stop_gripper_action_key,
+                    gripper_value,
+                    cfg.stop_gripper_open_threshold,
+                )
+                release_since_s = elapsed_s
+            if elapsed_s - release_since_s >= cfg.stop_gripper_release_dwell_s:
+                logger.info(
+                    "Auto-stop gripper release confirmed after %.2fs dwell",
+                    elapsed_s - release_since_s,
+                )
+                return close_seen, release_since_s, True
+            return close_seen, release_since_s, False
+
+        return close_seen, None, False
+
     def run(self, ctx: RolloutContext) -> None:
         """Run the autonomous control loop until shutdown or duration expires."""
         engine = self._engine
@@ -49,13 +97,16 @@ class BaseStrategy(RolloutStrategy):
         control_interval = interpolator.get_control_interval(cfg.fps)
 
         start_time = time.perf_counter()
+        gripper_close_seen = False
+        gripper_release_since_s = None
         engine.resume()
         logger.info("Base strategy control loop started")
 
         while not ctx.runtime.shutdown_event.is_set():
             loop_start = time.perf_counter()
+            elapsed_s = time.perf_counter() - start_time
 
-            if cfg.duration > 0 and (time.perf_counter() - start_time) >= cfg.duration:
+            if cfg.duration > 0 and elapsed_s >= cfg.duration:
                 logger.info("Duration limit reached (%.0fs)", cfg.duration)
                 break
 
@@ -67,6 +118,17 @@ class BaseStrategy(RolloutStrategy):
 
             action_dict = send_next_action(obs_processed, obs, ctx, interpolator)
             self._log_telemetry(obs_processed, action_dict, ctx.runtime)
+            gripper_close_seen, gripper_release_since_s, should_stop = (
+                self._update_gripper_completion_state(
+                    cfg,
+                    action_dict,
+                    elapsed_s,
+                    gripper_close_seen,
+                    gripper_release_since_s,
+                )
+            )
+            if should_stop:
+                break
 
             dt = time.perf_counter() - loop_start
             if (sleep_t := control_interval - dt) > 0:
