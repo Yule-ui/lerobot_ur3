@@ -354,26 +354,29 @@ Accelerate/NCCL 检测到了 4000 系多卡环境，需要禁用 P2P 和 IB。
     --return_to_initial_position=false \
     --device=cuda
 
-
+    --robot.min_tcp_z=-0.15 \
   export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH"
+
   python -m lerobot.scripts.lerobot_rollout \
     --strategy.type=base \
     --policy.path=/home/robot/lerobot/outputs/train/table_pick_place_dual_cam_act_120eps/checkpoints/last/pretrained_model \
-    --policy.n_action_steps=40 \
+    --policy.n_action_steps=50 \
     --robot.type=ur3_robotiq \
     --robot.robot_ip=192.168.1.10 \
     --robot.use_gripper=true \
     --robot.control_space=position \
     --robot.reference_frame=base \
-    --robot.min_tcp_z=-0.15 \
     --robot.gripper_close_threshold=0.55 \
     --robot.gripper_open_threshold=0.35 \
-    --fps=15 \
-    --duration=30 \
+    --fps=20 \
+    --duration=80 \
     --task="Pick up the blue doll from the table and place it into the box." \
     --display_data=false \
     --return_to_initial_position=false \
-    --device=cuda
+    --device=cuda\
+    --stop_on_gripper_release=true 
+ 
+ 备注：stop_on_gripper_release 夹取完毕自动触发程序停止。
 
 6.把数据集复制到服务器上
  
