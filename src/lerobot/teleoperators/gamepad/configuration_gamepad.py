@@ -26,8 +26,6 @@ class GamepadTeleopConfig(TeleoperatorConfig):
 
     # 是否输出夹爪控制量；True 时 action 中包含 gripper，False 时只输出 UR3 TCP 控制量。
     use_gripper: bool = True
-    # Use hidapi instead of pygame for controllers that pygame cannot detect reliably.
-    hidapi_fallback: bool = False
     # 摇杆死区，范围通常为 0.0~1.0；绝对值小于该阈值的摇杆输入会被当作 0，避免漂移。
     deadzone: float = 0.05
     # 单次控制循环的 TCP 平移基础增量，单位 m；最终输出会再乘以 speed_scale。
