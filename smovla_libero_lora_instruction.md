@@ -159,7 +159,7 @@ SmolVLA base 基座模型位于：
 
 
 
-## 跑libero_benchmark指令
+## 跑libero_benchmark指令. n_action_steps=50
   cd /home/dengyl/lerobot_ur3
 
   export LEROBOT_STORAGE=/data/dengyl/lerobot
@@ -168,12 +168,12 @@ SmolVLA base 基座模型位于：
   export UV_CACHE_DIR="${LEROBOT_STORAGE}/uv-cache"
   export XDG_CACHE_HOME="${LEROBOT_STORAGE}/cache"
   export POLICY_PATH="${LEROBOT_STORAGE}/checkpoints/smolvla_libero40_lora_r64/checkpoints/last/pretrained_model"
-  export EVAL_ROOT="${LEROBOT_STORAGE}/outputs/eval_smolvla_libero40_lora_r64"
+  export EVAL_ROOT="${LEROBOT_STORAGE}/outputs/eval_smolvla_libero40_lora_r64_seed0_na50"
   export CUDA_VISIBLE_DEVICES=0
   export MUJOCO_GL=egl
   mkdir -p "${EVAL_ROOT}"
   
-  export SMOKE_OUTPUT="${EVAL_ROOT}"
+  export FULL_OUTPUT="${EVAL_ROOT}"
   
   uv run lerobot-eval \
     --policy.path="${POLICY_PATH}" \
@@ -189,3 +189,83 @@ SmolVLA base 基座模型位于：
     --seed=0 \
     --job_name=smolvla_lora_libero_full_seed0 \
     --output_dir="${FULL_OUTPUT}"
+(默认chunk_size=50,n_action_steps=50,fps=20)
+
+
+
+## 检查eval.json文件的成功率
+
+uv run python <<'EOF'
+import json
+
+path = "/data/dengyl/lerobot/outputs/eval_smolvla_libero40_lora_r64_seed0_na10/eval_info.json"
+result = json.load(open(path))
+
+for suite in [
+    "libero_spatial",
+    "libero_object",
+    "libero_goal",
+    "libero_10",
+]:
+    metrics = result["per_group"][suite]
+    print(
+        f"{suite:16s}: "
+        f"{metrics['pc_success']:6.2f}% "
+        f"({metrics['n_episodes']} episodes)"
+    )
+
+print(
+    f"{'overall':16s}: "
+    f"{result['overall']['pc_success']:6.2f}% "
+    f"({result['overall']['n_episodes']} episodes)"
+)
+EOF
+
+##  n_action_steps=50 结果
+libero_spatial  :  50.00% (100 episodes)
+libero_object   :  49.00% (100 episodes)
+libero_goal     :  41.00% (100 episodes)
+libero_10       :  32.00% (100 episodes)
+overall         :  43.00% (400 episodes)
+
+
+
+
+
+## 跑libero_benchmark指令. n_action_steps=10
+  cd /home/dengyl/lerobot_ur3
+
+  export LEROBOT_STORAGE=/data/dengyl/lerobot
+  export HF_HOME="${LEROBOT_STORAGE}/huggingface"
+  export HF_LEROBOT_HOME="${LEROBOT_STORAGE}/datasets"
+  export UV_CACHE_DIR="${LEROBOT_STORAGE}/uv-cache"
+  export XDG_CACHE_HOME="${LEROBOT_STORAGE}/cache"
+  export POLICY_PATH="${LEROBOT_STORAGE}/checkpoints/smolvla_libero40_lora_r64/checkpoints/last/pretrained_model"
+  export EVAL_ROOT="${LEROBOT_STORAGE}/outputs/eval_smolvla_libero40_lora_r64_seed0_na10"
+  export CUDA_VISIBLE_DEVICES=0
+  export MUJOCO_GL=egl
+  mkdir -p "${EVAL_ROOT}"
+  uv run lerobot-eval \
+    --policy.path="${POLICY_PATH}" \
+    --policy.device=cuda \
+    --policy.n_action_steps=10 \
+    --env.type=libero \
+    --env.task=libero_spatial,libero_object,libero_goal,libero_10 \
+    --env.control_mode=relative \
+    --env.init_states=true \
+    --env.hard_reset=true \
+    --env.max_parallel_tasks=1 \
+    --eval.batch_size=1 \
+    --eval.n_episodes=10 \
+    --seed=0 \
+    --job_name=smolvla_lora_libero_full_seed0_na10 \
+    --output_dir="${EVAL_ROOT}"
+
+
+##  n_action_steps=10 结果
+
+  libero_spatial  :  60.00% (100 episodes)
+  libero_object   :  78.00% (100 episodes)
+  libero_goal     :  79.00% (100 episodes)
+  libero_10       :  47.00% (100 episodes)
+  overall         :  66.00% (400 episodes)
