@@ -80,6 +80,10 @@ def make_robot_from_config(config: RobotConfig) -> Robot:
         from .ur3_robotiq import UR3Robotiq
 
         return UR3Robotiq(config)
+    elif config.type == "flexiv":
+        from .flexiv import FlexivRobot
+
+        return FlexivRobot(config)
     elif config.type == "mock_robot":
         from tests.mocks.mock_robot import MockRobot
 

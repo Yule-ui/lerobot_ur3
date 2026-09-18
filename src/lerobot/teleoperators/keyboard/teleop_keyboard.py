@@ -104,13 +104,13 @@ class KeyboardTeleop(Teleoperator):
         pass
 
     def _on_press(self, key):
-        if hasattr(key, "char"):
-            key = key.char
+        if hasattr(key, "char") and key.char is not None:
+            key = key.char.lower()
         self.event_queue.put((key, True))
 
     def _on_release(self, key):
-        if hasattr(key, "char"):
-            key = key.char
+        if hasattr(key, "char") and key.char is not None:
+            key = key.char.lower()
         self.event_queue.put((key, False))
 
         if key == keyboard.Key.esc:
@@ -178,31 +178,23 @@ class KeyboardEndEffectorTeleop(KeyboardTeleop):
     @check_if_not_connected
     def get_action(self) -> RobotAction:
         self._drain_pressed_keys()
-        delta_x = 0.0
-        delta_y = 0.0
-        delta_z = 0.0
-        gripper_action = 1.0
+        # Calculate each axis from both keys together. Do not iterate over
+        # historical key states: a released opposite key must not overwrite a
+        # still-held key merely because it appears later in the dictionary.
+        delta_x = float(self.current_pressed.get("d", False)) - float(self.current_pressed.get("a", False))
+        delta_y = float(self.current_pressed.get("w", False)) - float(self.current_pressed.get("s", False))
+        delta_z = float(self.current_pressed.get("1", False)) - float(self.current_pressed.get("0", False))
+        gripper_action = (
+            2.0
+            if self.current_pressed.get("o", False)
+            else 0.0
+            if self.current_pressed.get("c", False)
+            else 1.0
+        )
 
-        # Generate action based on current key states
+        # Queue non-motion keys for recording controls.
         for key, val in self.current_pressed.items():
-            if key == keyboard.Key.up:
-                delta_y = -int(val)
-            elif key == keyboard.Key.down:
-                delta_y = int(val)
-            elif key == keyboard.Key.left:
-                delta_x = int(val)
-            elif key == keyboard.Key.right:
-                delta_x = -int(val)
-            elif key == keyboard.Key.shift:
-                delta_z = -int(val)
-            elif key == keyboard.Key.shift_r:
-                delta_z = int(val)
-            elif key == keyboard.Key.ctrl_r:
-                # Gripper actions are expected to be between 0 (close), 1 (stay), 2 (open)
-                gripper_action = int(val) + 1
-            elif key == keyboard.Key.ctrl_l:
-                gripper_action = int(val) - 1
-            elif val:
+            if key not in {"a", "d", "w", "s", "0", "1", "o", "c"} and val:
                 # If the key is pressed, add it to the misc_keys_queue
                 # this will record key presses that are not part of the delta_x, delta_y, delta_z
                 # this is useful for retrieving other events like interventions for RL, episode success, etc.
@@ -225,6 +217,7 @@ class KeyboardEndEffectorTeleop(KeyboardTeleop):
         episode termination, success indicators, etc.
 
         Keyboard mappings:
+        - A/D: X-/X+; W/S: Y+/Y-; 0/1: Z-/Z+; C/O: close/open gripper
         - Any movement keys pressed = intervention active
         - 's' key = success (terminate episode successfully)
         - 'r' key = rerecord episode (terminate and rerecord)
@@ -247,18 +240,16 @@ class KeyboardEndEffectorTeleop(KeyboardTeleop):
 
         # Check if any movement keys are currently pressed (indicates intervention)
         movement_keys = [
-            keyboard.Key.up,
-            keyboard.Key.down,
-            keyboard.Key.left,
-            keyboard.Key.right,
-            keyboard.Key.shift,
-            keyboard.Key.shift_r,
-            keyboard.Key.ctrl_r,
-            keyboard.Key.ctrl_l,
+            "w",
+            "s",
+            "a",
+            "d",
+            "0",
+            "1",
+            "o",
+            "c",
         ]
         is_intervention = any(self.current_pressed.get(key, False) for key in movement_keys)
-
-        self.current_pressed.clear()
 
         # Check for episode control commands from misc_keys_queue
         terminate_episode = False
