@@ -34,16 +34,25 @@ class GamepadTeleopConfig(TeleoperatorConfig):
     rotation_delta: float = 0.01
     # 手柄控制速度缩放系数；实际平移/旋转输出 = delta * speed_scale。
     speed_scale: float = 3.0
+    # Reverse left-stick X/Y and the RB/LB-modified rotation directions. This
+    # is useful when a robot's WORLD/TCP convention differs from the default.
+    invert_xy_and_rotation: bool = False
     # 夹爪打开目标位置，范围 0.0~1.0；0.0 会转换成 Robotiq position=0。
     gripper_open: float = 0.0
     # 夹爪闭合目标位置，范围 0.0~1.0；1.0 会转换成 Robotiq position=255。
     gripper_closed: float = 1.0
+    # Optional command emitted before either trigger is pressed. Use 1.0 for
+    # event-based grippers such as Flexiv (close=0, hold=1, open=2), so
+    # connecting a gamepad does not issue an immediate open command.
+    gripper_neutral: float | None = None
     # RB 按键编号；当前用作“左摇杆 X -> TCP Rz 旋转”的修饰键。
     enable_button: int = 5
     # LB 按键编号；当前用作“右摇杆 -> TCP Rx/Ry 旋转”的修饰键。
     pause_button: int = 4
     # Y 按键编号；当前映射为回到 UR3 配置中的 home_pose。
     home_button: int = 3
+    # Disable this when the controlled robot does not implement go_home().
+    enable_home_command: bool = True
     # A 按键编号；录制时用于提前结束当前 episode，保存并进入下一条。
     end_episode_button: int = 0
     # X 按键编号；录制时用于放弃当前 episode，并重新录这一条。

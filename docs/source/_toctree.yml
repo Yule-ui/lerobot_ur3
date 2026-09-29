@@ -159,6 +159,8 @@
     title: Unitree G1
   - local: earthrover_mini_plus
     title: Earth Rover Mini
+  - local: flexiv
+    title: Flexiv
   - local: omx
     title: OMX
   - local: openarm

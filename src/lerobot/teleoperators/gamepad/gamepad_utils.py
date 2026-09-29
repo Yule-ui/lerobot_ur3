@@ -255,10 +255,12 @@ class GamepadController(InputController):
         y_step_size=1.0,
         z_step_size=1.0,
         rotation_step_size=0.01,
+        invert_xy_and_rotation=False,
         deadzone=0.1,
         enable_button=5,
         pause_button=4,
         home_button=3,
+        enable_home_command=True,
         end_episode_button=0,
         rerecord_episode_button=2,
         stop_recording_button=1,
@@ -271,10 +273,12 @@ class GamepadController(InputController):
         require_package("pygame", extra="gamepad")
         super().__init__(x_step_size, y_step_size, z_step_size)
         self.rotation_step_size = rotation_step_size
+        self.invert_xy_and_rotation = invert_xy_and_rotation
         self.deadzone = deadzone
         self.enable_button = enable_button
         self.pause_button = pause_button
         self.home_button = home_button
+        self.enable_home_command = enable_home_command
         self.end_episode_button = end_episode_button
         self.rerecord_episode_button = rerecord_episode_button
         self.stop_recording_button = stop_recording_button
@@ -325,7 +329,11 @@ class GamepadController(InputController):
     def update(self):
         """Process pygame events to get fresh gamepad readings."""
         for event in pygame.event.get():
-            if event.type == pygame.JOYBUTTONDOWN and event.button == self.home_button:
+            if (
+                event.type == pygame.JOYBUTTONDOWN
+                and self.enable_home_command
+                and event.button == self.home_button
+            ):
                 self.go_home_command = True
             elif event.type == pygame.JOYBUTTONDOWN and event.button == self.end_episode_button:
                 self.end_episode_command = True
@@ -390,21 +398,19 @@ class GamepadController(InputController):
             rb_pressed = self._button(self.enable_button)
             lb_pressed = self._button(self.pause_button)
 
-            # 左摇杆 Y 轴始终负责 TCP Y 平移；按当前 UR3 TCP Y 方向取正。
-            delta_y = left_y * self.y_step_size
+            direction = -1.0 if self.invert_xy_and_rotation else 1.0
+            delta_y = left_y * self.y_step_size * direction
 
-            # 左摇杆 X 轴默认控制 TCP X；按住 RB 时切换成绕 TCP Z 轴旋转。
-            # pygame 中左摇杆向右通常为正值；这里取反以匹配当前 UR3 TCP X 方向。
-            delta_x = 0.0 if rb_pressed else -left_x * self.x_step_size
-            delta_rz = -left_x * self.rotation_step_size if rb_pressed else 0.0
+            delta_x = 0.0 if rb_pressed else -left_x * self.x_step_size * direction
+            delta_rz = -left_x * self.rotation_step_size * direction if rb_pressed else 0.0
 
             # 右摇杆 Y 轴默认控制 TCP Z；按住 LB 且右摇杆 Y 有输入时切换成绕 TCP Y 轴旋转。
             rotation_y_mode = lb_pressed and abs(right_y) > 0.0
             delta_z = 0.0 if rotation_y_mode else -right_y * self.z_step_size
-            delta_ry = right_y * self.rotation_step_size if rotation_y_mode else 0.0
+            delta_ry = right_y * self.rotation_step_size * direction if rotation_y_mode else 0.0
 
             # 按住 LB 且右摇杆 X 有输入时，右摇杆 X 轴控制绕 TCP X 轴旋转；未按 LB 时右摇杆 X 轴不输出。
-            delta_rx = right_x * self.rotation_step_size if lb_pressed and abs(right_x) > 0.0 else 0.0
+            delta_rx = right_x * self.rotation_step_size * direction if lb_pressed and abs(right_x) > 0.0 else 0.0
 
             return delta_x, delta_y, delta_z, delta_rx, delta_ry, delta_rz
 
@@ -422,10 +428,12 @@ class GamepadControllerHID(InputController):
         y_step_size=1.0,
         z_step_size=1.0,
         rotation_step_size=0.01,
+        invert_xy_and_rotation=False,
         deadzone=0.1,
         enable_button=5,
         pause_button=4,
         home_button=3,
+        enable_home_command=True,
         end_episode_button=0,
         rerecord_episode_button=2,
         stop_recording_button=1,
@@ -446,10 +454,12 @@ class GamepadControllerHID(InputController):
         require_package("hidapi", extra="gamepad", import_name="hid")
         super().__init__(x_step_size, y_step_size, z_step_size)
         self.rotation_step_size = rotation_step_size
+        self.invert_xy_and_rotation = invert_xy_and_rotation
         self.deadzone = deadzone
         self.enable_button = enable_button
         self.pause_button = pause_button
         self.home_button = home_button
+        self.enable_home_command = enable_home_command
         self.end_episode_button = end_episode_button
         self.rerecord_episode_button = rerecord_episode_button
         self.stop_recording_button = stop_recording_button

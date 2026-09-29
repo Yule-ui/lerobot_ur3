@@ -1,0 +1,62 @@
+# Flexiv + Xbox Controller
+
+LeRobot supports Flexiv arms through Flexiv RDK 4.x in non-real-time Cartesian motion-force mode. The adapter accepts incremental TCP translation, TCP-frame rotation, and either the native Flexiv-GN01 gripper or a Z-ERG-20C Parallel Program backend.
+
+## Prerequisites
+
+- Install Flexiv RDK 4 and run LeRobot from the Python/conda environment where `flexivrdk` is importable.
+- Install LeRobot's gamepad dependencies: `uv sync --extra gamepad`.
+- Connect the Xbox controller before starting the command. On Linux, verify it is visible with `ls /dev/input/js*`.
+- In Flexiv Elements, clear the safety condition and make the robot operational. For GN01, enable the gripper device under **Settings > Device**.
+
+Set a conservative, measured workspace in the Flexiv `WORLD` frame before moving the arm. Do not use unbounded operation except for an attended bench test.
+
+## Start teleoperation
+
+This example is for a Rizon arm with a Z-ERG-20C gripper controlled by the deployed Parallel Program. Replace the serial number and workspace values with your own.
+
+```bash
+python -m lerobot.scripts.lerobot_teleoperate \
+  --teleop.type=gamepad \
+  --teleop.position_delta=1.0 \
+  --teleop.rotation_delta=1.0 \
+  --teleop.speed_scale=1.0 \
+  --teleop.invert_xy_and_rotation=true \
+  --teleop.gripper_open=2.0 \
+  --teleop.gripper_closed=0.0 \
+  --teleop.gripper_neutral=1.0 \
+  --robot.type=flexiv \
+  --robot.robot_sn="Rizon 4s-063335" \
+  --robot.gripper_backend=zerg_global_variables \
+  --robot.zerg_command_timeout_s=8.0 \
+  --robot.workspace_min='[0.25, -0.35, 0.10]' \
+  --robot.workspace_max='[0.75, 0.35, 0.65]' \
+  --robot.cartesian_step_m=0.006 \
+  --robot.max_cartesian_delta_m=0.006 \
+  --robot.angular_step_rad=0.06 \
+  --robot.max_angular_delta_rad=0.06 \
+  --robot.max_linear_vel=0.20 \
+  --fps=30
+```
+
+For the native GN01 gripper, omit `--robot.gripper_backend=zerg_global_variables`; its default backend is `flexiv_gn01`.
+
+`position_delta=1`, `rotation_delta=1`, and `speed_scale=1` deliberately make the Xbox sticks unitless direction inputs. Flexiv then applies the configured translation and angular steps exactly once. The gripper values map RT to close (`0`) and LT to open (`2`), matching the Flexiv adapter's close/hold/open event convention. `gripper_neutral=1` sends a hold event until a trigger is pressed.
+
+## Xbox mapping
+
+| Control | Motion |
+| --- | --- |
+| Left stick left/right | TCP X translation |
+| Left stick up/down | TCP Y translation |
+| Right stick up/down | TCP Z translation |
+| RB + left stick left/right | TCP Z rotation |
+| LB + right stick left/right | TCP X rotation |
+| LB + right stick up/down | TCP Y rotation |
+| RT / LT | Close / open gripper |
+
+Use Y to request `robot.go_home()` only on robots which implement it; Flexiv currently does not, so leave Y unused. A ends an episode, X rerecords it, and B stops recording when using `lerobot-record`.
+
+## Safety
+
+The adapter stops sending commands if Flexiv reports a fault, clips each Cartesian increment, and clips targets to the configured workspace. It does not replace Flexiv's safety configuration, collision limits, or emergency-stop procedure. Begin at the smallest step values and test each axis with a clear workspace.

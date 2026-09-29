@@ -1,8 +1,8 @@
 """Flexiv RDK 4 Cartesian robot adapter.
 
-RDK represents a pose as ``[x, y, z, qw, qx, qy, qz]``.  This adapter keeps
-the reported TCP orientation and changes only position, which matches LeRobot's
-``keyboard_ee`` teleoperator and avoids accidental keyboard-driven rotation.
+RDK represents a pose as ``[x, y, z, qw, qx, qy, qz]``.  Cartesian actions
+are incremental translations and TCP-frame rotations, suitable for a gamepad
+as well as the three-axis keyboard teleoperator.
 """
 
 import logging
@@ -22,7 +22,9 @@ logger = logging.getLogger(__name__)
 
 TCP_KEYS = ["tcp.x", "tcp.y", "tcp.z", "tcp.qw", "tcp.qx", "tcp.qy", "tcp.qz"]
 JOINT_KEYS = [f"joint_{index}.pos" for index in range(7)]
-ACTION_KEYS = ["delta_x", "delta_y", "delta_z"]
+TRANSLATION_KEYS = ["delta_x", "delta_y", "delta_z"]
+ROTATION_KEYS = ["delta_rx", "delta_ry", "delta_rz"]
+ACTION_KEYS = [*TRANSLATION_KEYS, *ROTATION_KEYS]
 
 
 class FlexivRobot(Robot):
@@ -80,8 +82,13 @@ class FlexivRobot(Robot):
     def configure(self) -> None:
         if not self.config.robot_sn:
             raise ValueError("robot_sn is required (Flexiv RDK 4 uses the robot serial number).")
-        if self.config.cartesian_step_m <= 0 or self.config.max_cartesian_delta_m <= 0:
-            raise ValueError("cartesian_step_m and max_cartesian_delta_m must be positive.")
+        if min(
+            self.config.cartesian_step_m,
+            self.config.max_cartesian_delta_m,
+            self.config.angular_step_rad,
+            self.config.max_angular_delta_rad,
+        ) <= 0:
+            raise ValueError("Cartesian translation and angular step/limit values must be positive.")
         if self.config.zero_ft_sensor_timeout_s <= 0:
             raise ValueError("zero_ft_sensor_timeout_s must be positive.")
         if (
@@ -255,9 +262,36 @@ class FlexivRobot(Robot):
         self._last_gripper_command = command
         return command
 
+    @staticmethod
+    def _quaternion_multiply(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+        """Return the Hamilton product of two scalar-first quaternions."""
+        lw, lx, ly, lz = left
+        rw, rx, ry, rz = right
+        return np.array(
+            [
+                lw * rw - lx * rx - ly * ry - lz * rz,
+                lw * rx + lx * rw + ly * rz - lz * ry,
+                lw * ry - lx * rz + ly * rw + lz * rx,
+                lw * rz + lx * ry - ly * rx + lz * rw,
+            ]
+        )
+
+    @classmethod
+    def _apply_tcp_rotation(cls, pose: np.ndarray, rotation_vector: np.ndarray) -> None:
+        """Apply a small TCP-frame rotation vector to an RDK pose in-place."""
+        angle = float(np.linalg.norm(rotation_vector))
+        if angle == 0.0:
+            return
+        axis = rotation_vector / angle
+        half_angle = angle / 2.0
+        delta_quaternion = np.array([np.cos(half_angle), *(axis * np.sin(half_angle))])
+        orientation = cls._quaternion_multiply(pose[3:], delta_quaternion)
+        pose[3:] = orientation / np.linalg.norm(orientation)
+
     @check_if_not_connected
     def send_action(self, action: RobotAction) -> RobotAction:
-        missing = [key for key in ACTION_KEYS if key not in action]
+        # Rotation is optional so that keyboard_ee remains compatible.
+        missing = [key for key in TRANSLATION_KEYS if key not in action]
         if missing:
             raise ValueError(f"Flexiv Cartesian action is missing keys: {missing}")
         state = self._read_state()
@@ -265,22 +299,29 @@ class FlexivRobot(Robot):
         if current_pose.shape != (7,):
             raise RuntimeError(f"RDK returned an invalid TCP pose shape: {current_pose.shape}.")
 
-        raw_delta = np.asarray([float(action[key]) for key in ACTION_KEYS]) * self.config.cartesian_step_m
+        raw_delta = np.asarray([float(action[key]) for key in TRANSLATION_KEYS]) * self.config.cartesian_step_m
         delta = np.clip(raw_delta, -self.config.max_cartesian_delta_m, self.config.max_cartesian_delta_m)
         target_pose = current_pose.copy()
         target_pose[:3] += delta
         if self.config.workspace_min is not None:
             target_pose[:3] = np.clip(target_pose[:3], self.config.workspace_min, self.config.workspace_max)
+        raw_rotation = np.asarray([float(action.get(key, 0.0)) for key in ROTATION_KEYS]) * self.config.angular_step_rad
+        rotation = np.clip(raw_rotation, -self.config.max_angular_delta_rad, self.config.max_angular_delta_rad)
+        self._apply_tcp_rotation(target_pose, rotation)
 
         self._robot.SendCartesianMotionForce(
             target_pose.tolist(),
+            [0.0] * 6,
             [0.0] * 6,
             self.config.max_linear_vel,
             self.config.max_angular_vel,
             self.config.max_linear_acc,
             self.config.max_angular_acc,
         )
-        sent_action: RobotAction = {key: float(value) for key, value in zip(ACTION_KEYS, delta, strict=True)}
+        sent_action: RobotAction = {
+            **{key: float(value) for key, value in zip(TRANSLATION_KEYS, delta, strict=True)},
+            **{key: float(value) for key, value in zip(ROTATION_KEYS, rotation, strict=True)},
+        }
         if self.config.use_gripper and "gripper" in action:
             sent_action["gripper"] = self._send_gripper_action(float(action["gripper"]))
         return sent_action

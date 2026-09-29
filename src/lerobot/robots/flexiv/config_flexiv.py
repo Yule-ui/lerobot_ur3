@@ -15,17 +15,20 @@ class FlexivRobotConfig(RobotConfig):
     """
 
     robot_sn: str = ""
-    network_interface_whitelist: list[str] = field(default_factory=list)
+    # Workstation Ethernet interface connected to the Flexiv control box.
+    network_interface_whitelist: list[str] = field(default_factory=lambda: ["192.168.100.10"])
     enable_timeout_s: float = 30.0
     auto_clear_fault: bool = False
     zero_ft_sensor_on_connect: bool = True
     zero_ft_sensor_timeout_s: float = 10.0
 
     # Keyboard actions are unitless directions.  They are scaled to metres here.
-    cartesian_step_m: float = 0.003
-    max_cartesian_delta_m: float = 0.005
-    max_linear_vel: float = 0.10
-    max_angular_vel: float = 0.50
+    cartesian_step_m: float = 0.006
+    max_cartesian_delta_m: float = 0.006
+    angular_step_rad: float = 0.06
+    max_angular_delta_rad: float = 0.06
+    max_linear_vel: float = 0.20
+    max_angular_vel: float = 0.65
     max_linear_acc: float = 0.50
     max_angular_acc: float = 1.0
 
@@ -46,5 +49,7 @@ class FlexivRobotConfig(RobotConfig):
     gripper_name: str = "Flexiv-GN01"
     gripper_velocity_m_s: float = 0.03
     gripper_force_n: float = 20.0
-    zerg_command_timeout_s: float = 5.0
+    # The deployed Z-ERG Parallel Program waits up to 6 seconds for a move to
+    # complete, so the client timeout must leave room for polling overhead.
+    zerg_command_timeout_s: float = 8.0
     zerg_poll_period_s: float = 0.05

@@ -41,7 +41,9 @@ class GamepadTeleop(Teleoperator):
         self.robot_type = config.type
 
         self.gamepad = None
-        self._gripper_position = config.gripper_open
+        self._gripper_position = (
+            config.gripper_neutral if config.gripper_neutral is not None else config.gripper_open
+        )
 
     @property
     def action_features(self) -> dict:
@@ -90,10 +92,12 @@ class GamepadTeleop(Teleoperator):
             y_step_size=self.config.position_delta * self.config.speed_scale,
             z_step_size=self.config.position_delta * self.config.speed_scale,
             rotation_step_size=self.config.rotation_delta * self.config.speed_scale,
+            invert_xy_and_rotation=self.config.invert_xy_and_rotation,
             deadzone=self.config.deadzone,
             enable_button=self.config.enable_button,
             pause_button=self.config.pause_button,
             home_button=self.config.home_button,
+            enable_home_command=self.config.enable_home_command,
             end_episode_button=self.config.end_episode_button,
             rerecord_episode_button=self.config.rerecord_episode_button,
             stop_recording_button=self.config.stop_recording_button,

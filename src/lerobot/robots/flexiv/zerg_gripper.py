@@ -16,6 +16,21 @@ ZERG_VARIABLES = (
     "zerg_pos_lo",
 )
 
+ZERG_RESULT_MESSAGES = {
+    -1: "unsupported command",
+    -2: "unable to open the flexiv_wib Modbus RTU port",
+    -3: "invalid status or motor response from the gripper",
+    -4: "gripper is not initialized",
+    -5: "gripper is in a state that cannot accept a motion command",
+    -6: "gripper motor is not enabled",
+    -7: "motion cannot start from the current position (open fully before closing)",
+    -8: "unable to set the gripper velocity profile",
+    -9: "unable to set the gripper current profile",
+    -10: "unable to send the target position",
+    -11: "gripper did not reach its target before the program timeout",
+    -12: "unable to read gripper completion status",
+}
+
 
 class ZergGlobalVariableGripper:
     """Use the deployed flexiv_wib/Modbus Parallel Program, never Modbus directly."""
@@ -56,7 +71,10 @@ class ZergGlobalVariableGripper:
             if self._as_int(state, "zerg_ack_seq") == sequence:
                 result = self._as_int(state, "zerg_result")
                 if result != 1:
-                    raise RuntimeError(f"Z-ERG command seq={sequence} failed: zerg_result={result}.")
+                    description = ZERG_RESULT_MESSAGES.get(result, "unknown Parallel Program error")
+                    raise RuntimeError(
+                        f"Z-ERG command seq={sequence} failed: zerg_result={result} ({description})."
+                    )
                 return state
             time.sleep(self.poll_period_s)
 
