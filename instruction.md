@@ -22,8 +22,9 @@
       --robot.reference_frame=base \
       --teleop.type=gamepad \
       --fps=25 \
-      --display_data=true
-
+      --display_data=false \
+      --teleop.gripper_open=0.5 \
+      --robot.gripper_binary_control=false \
 说明：
   本质上就是启动一个循环：
   读取机器人状态

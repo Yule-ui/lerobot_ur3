@@ -43,6 +43,15 @@ UR3_JOINT_NAMES = [
 ]
 TCP_DELTA_KEYS = ["delta_x", "delta_y", "delta_z", "delta_rx", "delta_ry", "delta_rz"]
 TCP_KEYS = ["tcp.x", "tcp.y", "tcp.z", "tcp.rx", "tcp.ry", "tcp.rz"]
+TCP_QUAT_KEYS = ["tcp.qx", "tcp.qy", "tcp.qz", "tcp.qw"]
+TCP_TARGET_KEYS = [
+    "tcp.target_x", "tcp.target_y", "tcp.target_z",
+    "tcp.target_rx", "tcp.target_ry", "tcp.target_rz",
+]
+EEF_RELATIVE_KEYS = [
+    "eef.delta_x", "eef.delta_y", "eef.delta_z",
+    "eef.delta_qx", "eef.delta_qy", "eef.delta_qz", "eef.delta_qw",
+]
 
 
 class UR3Robotiq(Robot):
@@ -77,6 +86,7 @@ class UR3Robotiq(Robot):
         self._last_gripper_observation_time = 0.0
         self._gripper_observation_period_s = 0.5
         self._last_gripper_command: float | None = None
+        self._last_gripper_sent_position: float | None = None
 
     @property
     def _joint_observation_features(self) -> dict[str, type]:
@@ -84,7 +94,10 @@ class UR3Robotiq(Robot):
 
     @property
     def _tcp_observation_features(self) -> dict[str, type]:
-        return {key: float for key in TCP_KEYS}
+        features = {key: float for key in TCP_KEYS}
+        if self.config.recording_action_mode == "eef_relative":
+            features.update({key: float for key in TCP_QUAT_KEYS})
+        return features
 
     @property
     def _gripper_observation_features(self) -> dict[str, type]:
@@ -121,6 +134,16 @@ class UR3Robotiq(Robot):
         if self.config.use_gripper:
             features["gripper"] = float
         return features
+
+    @cached_property
+    def recording_action_features(self) -> dict[str, type]:
+        """Saved dataset action schema; gamepad input stays in TCP Euler deltas."""
+        if self.config.recording_action_mode == "eef_relative":
+            features = {key: float for key in EEF_RELATIVE_KEYS}
+            if self.config.use_gripper:
+                features["gripper"] = float
+            return features
+        return self.action_features
 
     @property
     def is_connected(self) -> bool:
@@ -163,6 +186,10 @@ class UR3Robotiq(Robot):
         logger.info("UR3 RTDE control does not require LeRobot motor calibration.")
 
     def configure(self) -> None:
+        if self.config.recording_action_mode not in {"tcp_delta", "eef_relative"}:
+            raise ValueError("recording_action_mode must be 'tcp_delta' or 'eef_relative'.")
+        if self.config.recording_action_mode == "eef_relative" and self.config.control_space != "position":
+            raise ValueError("eef_relative recording requires position control_space.")
         if self.config.control_space not in {"position", "force"}:
             raise ValueError("control_space must be 'position' or 'force'.")
         if self.config.reference_frame not in {"base", "tcp"}:
@@ -199,6 +226,13 @@ class UR3Robotiq(Robot):
     def _read_tcp_pose(self) -> list[float]:
         pose = self.rtde_receive.getActualTCPPose()
         return [float(v) for v in pose]
+
+    @staticmethod
+    def _canonical_quaternion(rotation: R) -> list[float]:
+        quaternion = rotation.as_quat()  # xyzw
+        if quaternion[3] < 0:
+            quaternion = -quaternion
+        return quaternion.tolist()
 
     @staticmethod
     def _pose_to_transform(pose: list[float] | np.ndarray) -> np.ndarray:
@@ -334,6 +368,9 @@ class UR3Robotiq(Robot):
             for joint, value in zip(UR3_JOINT_NAMES, joint_positions, strict=True)
         }
         obs.update({key: value for key, value in zip(TCP_KEYS, tcp_pose, strict=True)})
+        if self.config.recording_action_mode == "eef_relative":
+            quaternion = self._canonical_quaternion(R.from_rotvec(tcp_pose[3:]))
+            obs.update({key: value for key, value in zip(TCP_QUAT_KEYS, quaternion, strict=True)})
 
         if self.gripper is not None:
             now = time.monotonic()
@@ -368,12 +405,14 @@ class UR3Robotiq(Robot):
             raise ValueError(f"UR3 TCP teleoperation action is missing keys: {missing_tcp_keys}")
 
         tcp_action = self._clip_tcp_action(action)
+        if not all(np.isfinite(value) for value in tcp_action.values()):
+            raise ValueError("TCP action contains a non-finite value.")
         current_tcp_pose = self._read_tcp_pose()
         sent_action: RobotAction = dict(tcp_action)
 
         if self.config.control_space == "position":
             target_pose = self._target_pose_from_tcp_action(tcp_action, current_tcp_pose)
-            self.rtde_control.servoL(
+            accepted = self.rtde_control.servoL(
                 target_pose,
                 self.config.tcp_velocity,
                 self.config.tcp_acceleration,
@@ -381,6 +420,10 @@ class UR3Robotiq(Robot):
                 self.config.servo_lookahead_time,
                 self.config.servo_gain,
             )
+            if self.config.recording_action_mode == "eef_relative":
+                if accepted is False:
+                    raise RuntimeError("UR3 servoL rejected the TCP target.")
+                sent_action = {key: value for key, value in zip(TCP_TARGET_KEYS, target_pose, strict=True)}
         elif self.config.control_space == "force":
             force_target = self._force_target_from_tcp_action(tcp_action, current_tcp_pose)
             t_start = self.rtde_control.initPeriod()
@@ -399,11 +442,38 @@ class UR3Robotiq(Robot):
             # 只有夹爪目标变化时才写 Modbus，避免每帧占用串口导致 teleop 降频或读状态超时。
             gripper_target = self._resolve_gripper_target(float(action["gripper"]))
             if self._last_gripper_command is None or abs(gripper_target - self._last_gripper_command) > 1e-6:
-                sent_action["gripper"] = self.gripper.set_position(gripper_target)
+                sent_position = self.gripper.set_position(gripper_target)
+                sent_action["gripper"] = sent_position
                 self._last_gripper_command = gripper_target
+                self._last_gripper_sent_position = sent_position
             else:
-                sent_action["gripper"] = gripper_target
+                sent_action["gripper"] = (
+                    self._last_gripper_sent_position
+                    if self._last_gripper_sent_position is not None else gripper_target
+                )
         return sent_action
+
+    def get_recorded_action(
+        self, sent_action: RobotAction, observation: RobotObservation, teleop_action: RobotAction
+    ) -> RobotAction:
+        """Build a dataset action from the accepted target and the same frame's observation."""
+        if self.config.recording_action_mode != "eef_relative":
+            return teleop_action
+
+        current_position = np.asarray([observation[key] for key in TCP_KEYS[:3]], dtype=float)
+        current_rotation = R.from_quat([observation[key] for key in TCP_QUAT_KEYS])
+        target_position = np.asarray([sent_action[key] for key in TCP_TARGET_KEYS[:3]], dtype=float)
+        target_rotation = R.from_rotvec([sent_action[key] for key in TCP_TARGET_KEYS[3:]])
+
+        position_delta = target_position - current_position
+        if self.config.reference_frame == "tcp":
+            position_delta = current_rotation.inv().apply(position_delta)
+        rotation_delta = self._canonical_quaternion(current_rotation.inv() * target_rotation)
+        values = [*position_delta.tolist(), *rotation_delta]
+        recorded = {key: value for key, value in zip(EEF_RELATIVE_KEYS, values, strict=True)}
+        if self.config.use_gripper:
+            recorded["gripper"] = float(sent_action["gripper"])
+        return recorded
 
     @check_if_not_connected
     def go_home(self) -> None:

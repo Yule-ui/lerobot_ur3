@@ -352,6 +352,8 @@ def record_loop(
 
         # Write to dataset
         if dataset is not None:
+            if callable(recorded_action_fn := getattr(robot, "get_recorded_action", None)):
+                action_values = recorded_action_fn(_sent_action, obs, action_values)
             action_frame = build_dataset_frame(dataset.features, action_values, prefix=ACTION)
             frame = {**observation_frame, **action_frame, "task": single_task}
             dataset.add_frame(frame)
@@ -414,7 +416,7 @@ def record(
         aggregate_pipeline_dataset_features(
             pipeline=teleop_action_processor,
             initial_features=create_initial_features(
-                action=robot.action_features
+                action=getattr(robot, "recording_action_features", robot.action_features)
             ),  # TODO(steven, pepijn): in future this should be come from teleop or policy
             use_videos=cfg.dataset.video,
         ),

@@ -37,6 +37,9 @@ class UR3RobotiqConfig:
 
     # TCP 末端控制模式。"position" 使用 servoL 做位姿伺服；"force" 使用 forceMode 做柔顺/力控制。
     control_space: str = "position"
+    # tcp_delta 保持原有数据格式；eef_relative 仍用手柄和 servoL，但记录
+    # [相对 TCP 平移(3), 相对 quaternion xyzw(4), 夹爪绝对目标(1)]。
+    recording_action_mode: str = "tcp_delta"
     # TCP 增量参考坐标系。"base" 表示基坐标系；如果代码支持其他值，可扩展为 TCP/local 坐标系。
     reference_frame: str = "base"
     # 单次控制循环允许的最大 TCP 平移增量，单位 m；用于限制遥操输入过大。
