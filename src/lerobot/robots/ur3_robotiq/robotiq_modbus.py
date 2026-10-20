@@ -168,9 +168,9 @@ class RobotiqModbusGripper:
         position_byte = self._position_to_byte(position)
         speed_byte = self._clip_byte(self.speed if speed is None else speed)
         force_byte = self._clip_byte(self.force if force is None else force)
-        # The Robotiq RTU register byte order places rSP before rPR on this interface.
-        # Status output confirms the target position as gPR.
-        self._write_registers([0x0900, (speed_byte << 8) | position_byte, force_byte << 8])
+        # Robotiq output bytes: action, reserved, reserved, position, speed, force.
+        # Both speed and force belong to register 0x03EA (high/low byte).
+        self._write_registers([0x0900, position_byte, (speed_byte << 8) | force_byte])
         return position_byte
 
     def open(self) -> int:

@@ -1,0 +1,4 @@
+# Transport only; preserve the robot's existing LeRobot / RTDE / RealSense environment.
+msgpack>=1.0,<2
+websockets>=15,<17
+typing_extensions>=4.12

@@ -166,6 +166,7 @@ wandb/
 data/
 /dataset/
 outputs/
+/datasets/
 
 # Translations
 *.mo

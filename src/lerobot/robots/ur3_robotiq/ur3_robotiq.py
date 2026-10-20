@@ -66,6 +66,7 @@ class UR3Robotiq(Robot):
         self.cameras = make_cameras_from_configs(config.cameras)
         self.rtde_control = None
         self.rtde_receive = None
+        self._read_only = False
         self.gripper = (
             RobotiqModbusGripper(
                 port=config.gripper_port_name,
@@ -87,6 +88,7 @@ class UR3Robotiq(Robot):
         self._gripper_observation_period_s = 0.5
         self._last_gripper_command: float | None = None
         self._last_gripper_sent_position: float | None = None
+        self._last_gripper_status: dict | None = None
 
     @property
     def _joint_observation_features(self) -> dict[str, type]:
@@ -130,7 +132,8 @@ class UR3Robotiq(Robot):
 
     @cached_property
     def action_features(self) -> dict[str, type]:
-        features = {key: float for key in TCP_DELTA_KEYS}
+        keys = EEF_RELATIVE_KEYS if self.config.control_action_mode == "eef_relative" else TCP_DELTA_KEYS
+        features = dict.fromkeys(keys, float)
         if self.config.use_gripper:
             features["gripper"] = float
         return features
@@ -147,22 +150,27 @@ class UR3Robotiq(Robot):
 
     @property
     def is_connected(self) -> bool:
-        arm_connected = self.rtde_control is not None and self.rtde_receive is not None
+        arm_connected = self.rtde_receive is not None and (self._read_only or self.rtde_control is not None)
         cameras_connected = all(cam.is_connected for cam in self.cameras.values())
         gripper_connected = True if self.gripper is None else self.gripper.is_connected
         return arm_connected and cameras_connected and gripper_connected
 
     @check_if_already_connected
-    def connect(self, calibrate: bool = True) -> None:
-        require_package("ur-rtde", extra="ur3_robotiq", import_name="rtde_control")
+    def connect(self, calibrate: bool = True, *, read_only: bool = False) -> None:
+        """Connect; read-only mode never uploads a control script or activates the gripper."""
+        self.configure()
+        self._read_only = read_only
         require_package("ur-rtde", extra="ur3_robotiq", import_name="rtde_receive")
-        from rtde_control import RTDEControlInterface
         from rtde_receive import RTDEReceiveInterface
 
         logger.info("Connecting UR3 RTDE interfaces at %s", self.config.robot_ip)
-        self.rtde_control = RTDEControlInterface(self.config.robot_ip)
+        if not read_only:
+            require_package("ur-rtde", extra="ur3_robotiq", import_name="rtde_control")
+            from rtde_control import RTDEControlInterface
+
+            self.rtde_control = RTDEControlInterface(self.config.robot_ip)
         self.rtde_receive = RTDEReceiveInterface(self.config.robot_ip)
-        if self.config.control_space == "force" and hasattr(self.rtde_control, "forceModeSetGainScaling"):
+        if not read_only and self.config.control_space == "force" and hasattr(self.rtde_control, "forceModeSetGainScaling"):
             self.rtde_control.forceModeSetGainScaling(self.config.force_gain_scaling)
 
         if self.gripper is not None:
@@ -170,7 +178,12 @@ class UR3Robotiq(Robot):
                 "Connecting Robotiq 2F-140 USB-RS485 Modbus at %s",
                 self.config.gripper_port_name,
             )
-            self.gripper.connect()
+            activate_on_connect = self.gripper.activate_on_connect
+            try:
+                self.gripper.activate_on_connect = activate_on_connect and not read_only
+                self.gripper.connect()
+            finally:
+                self.gripper.activate_on_connect = activate_on_connect
 
         for cam in self.cameras.values():
             cam.connect()
@@ -186,6 +199,12 @@ class UR3Robotiq(Robot):
         logger.info("UR3 RTDE control does not require LeRobot motor calibration.")
 
     def configure(self) -> None:
+        if self.config.control_action_mode not in {"tcp_delta", "eef_relative"}:
+            raise ValueError("control_action_mode must be 'tcp_delta' or 'eef_relative'.")
+        if self.config.control_action_mode == "eef_relative" and (
+            self.config.control_space != "position" or self.config.reference_frame != "base"
+        ):
+            raise ValueError("EEF control requires position control_space and reference_frame=base.")
         if self.config.recording_action_mode not in {"tcp_delta", "eef_relative"}:
             raise ValueError("recording_action_mode must be 'tcp_delta' or 'eef_relative'.")
         if self.config.recording_action_mode == "eef_relative" and self.config.control_space != "position":
@@ -321,6 +340,31 @@ class UR3Robotiq(Robot):
             return self._last_gripper_command
         return 0.0
 
+    def _target_pose_from_eef_action(self, action: RobotAction) -> list[float]:
+        """Apply base translation and a local quaternion, without an Euler-frame conversion."""
+        if self.config.control_space != "position" or self.config.reference_frame != "base":
+            raise ValueError("Relative EEF execution requires position control and reference_frame=base.")
+        values = np.asarray([action[key] for key in EEF_RELATIVE_KEYS], dtype=float)
+        if not np.isfinite(values).all():
+            raise ValueError("Relative EEF action contains a non-finite value.")
+        quaternion_norm = np.linalg.norm(values[3:])
+        if quaternion_norm < 1e-8:
+            raise ValueError("Relative EEF action contains a zero quaternion.")
+        rotation_delta = R.from_quat(values[3:] / quaternion_norm).as_rotvec()
+        angle = np.linalg.norm(rotation_delta)
+        if angle > self.config.max_rotation_delta:
+            rotation_delta *= self.config.max_rotation_delta / angle
+        current = self._read_tcp_pose()
+        position = np.asarray(current[:3]) + np.clip(
+            values[:3], -self.config.max_tcp_delta, self.config.max_tcp_delta
+        )
+        if self.config.min_tcp_z is not None:
+            position[2] = max(position[2], self.config.min_tcp_z)
+        if self.config.max_tcp_z is not None:
+            position[2] = min(position[2], self.config.max_tcp_z)
+        rotation = R.from_rotvec(current[3:]) * R.from_rotvec(rotation_delta)
+        return [*position.tolist(), *rotation.as_rotvec().tolist()]
+
     def _force_target_from_tcp_action(
         self, action: dict[str, float], current_tcp_pose: list[float] | None = None
     ) -> list[float]:
@@ -378,6 +422,7 @@ class UR3Robotiq(Robot):
                 try:
                     # 夹爪状态读取限频，避免 Modbus 读操作阻塞 25Hz 机械臂遥操。
                     status = self.gripper.get_status()
+                    self._last_gripper_status = {**status, "timestamp": time.monotonic()}
                     self._last_gripper_observation = {
                         "gripper.pos": int(status["gPO"]) / 255.0,
                         "gripper.object": int(status["gOBJ"]),
@@ -396,22 +441,39 @@ class UR3Robotiq(Robot):
 
         return obs
 
+    def get_cached_gripper_status(self) -> dict | None:
+        """Return the last successful status read, without another Modbus transaction."""
+        return None if self._last_gripper_status is None else dict(self._last_gripper_status)
+
     @check_if_not_connected
     def send_action(self, action: RobotAction) -> RobotAction:
+        if self._read_only:
+            raise RuntimeError("Cannot send actions through a read-only UR3 connection.")
         self._check_safety_state()
 
-        missing_tcp_keys = [key for key in TCP_DELTA_KEYS if key not in action]
+        is_eef_action = any(key in action for key in EEF_RELATIVE_KEYS)
+        required_keys = EEF_RELATIVE_KEYS if is_eef_action else TCP_DELTA_KEYS
+        missing_tcp_keys = [key for key in required_keys if key not in action]
         if missing_tcp_keys:
             raise ValueError(f"UR3 TCP teleoperation action is missing keys: {missing_tcp_keys}")
+        if is_eef_action and any(key in action for key in TCP_DELTA_KEYS):
+            raise ValueError("Do not mix Euler TCP deltas and relative EEF quaternion actions.")
+        if "gripper" in action and not np.isfinite(float(action["gripper"])):
+            raise ValueError("Gripper action contains a non-finite value.")
 
-        tcp_action = self._clip_tcp_action(action)
-        if not all(np.isfinite(value) for value in tcp_action.values()):
-            raise ValueError("TCP action contains a non-finite value.")
-        current_tcp_pose = self._read_tcp_pose()
-        sent_action: RobotAction = dict(tcp_action)
+        if is_eef_action:
+            target_pose = self._target_pose_from_eef_action(action)
+            sent_action: RobotAction = dict(action)
+        else:
+            tcp_action = self._clip_tcp_action(action)
+            if not all(np.isfinite(value) for value in tcp_action.values()):
+                raise ValueError("TCP action contains a non-finite value.")
+            current_tcp_pose = self._read_tcp_pose()
+            sent_action = dict(tcp_action)
 
         if self.config.control_space == "position":
-            target_pose = self._target_pose_from_tcp_action(tcp_action, current_tcp_pose)
+            if not is_eef_action:
+                target_pose = self._target_pose_from_tcp_action(tcp_action, current_tcp_pose)
             accepted = self.rtde_control.servoL(
                 target_pose,
                 self.config.tcp_velocity,
@@ -420,7 +482,7 @@ class UR3Robotiq(Robot):
                 self.config.servo_lookahead_time,
                 self.config.servo_gain,
             )
-            if self.config.recording_action_mode == "eef_relative":
+            if self.config.recording_action_mode == "eef_relative" or is_eef_action:
                 if accepted is False:
                     raise RuntimeError("UR3 servoL rejected the TCP target.")
                 sent_action = {key: value for key, value in zip(TCP_TARGET_KEYS, target_pose, strict=True)}
@@ -477,6 +539,9 @@ class UR3Robotiq(Robot):
 
     @check_if_not_connected
     def go_home(self) -> None:
+        if self._read_only:
+            raise RuntimeError("Cannot go home through a read-only UR3 connection.")
+        self._check_safety_state()
         # 从实时遥操切到 moveJ 前，必须先停止当前 RTDE 控制模式。
         # 否则 UR 控制器会报“另一个线程已经控制机器人”。
         self._force_hold_pose = None
@@ -488,11 +553,21 @@ class UR3Robotiq(Robot):
                 self.rtde_control.servoStop()
         time.sleep(0.1)
 
-        self.rtde_control.moveJ(
+        accepted = self.rtde_control.moveJ(
             self.config.home_pose,
             self.config.max_joint_velocity,
             self.config.max_joint_acceleration,
         )
+        if accepted is False:
+            raise RuntimeError("UR3 moveJ failed while returning home.")
+
+    def stop_motion(self) -> None:
+        """Stop servo motion without moving the arm or changing the gripper target."""
+        if self._read_only or self.rtde_control is None:
+            return
+        if self.config.control_space == "force":
+            self.rtde_control.forceModeStop()
+        self.rtde_control.servoStop()
 
     def disconnect(self) -> None:
         if self.rtde_control is not None:
@@ -508,6 +583,10 @@ class UR3Robotiq(Robot):
                 cam.disconnect()
         if self.gripper is not None and self.gripper.is_connected:
             self.gripper.disconnect()
+        if self.rtde_receive is not None and hasattr(self.rtde_receive, "disconnect"):
+            with suppress(Exception):
+                self.rtde_receive.disconnect()
         self.rtde_control = None
         self.rtde_receive = None
+        self._read_only = False
         logger.info("%s disconnected.", self)

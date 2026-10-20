@@ -40,6 +40,8 @@ class UR3RobotiqConfig:
     # tcp_delta 保持原有数据格式；eef_relative 仍用手柄和 servoL，但记录
     # [相对 TCP 平移(3), 相对 quaternion xyzw(4), 夹爪绝对目标(1)]。
     recording_action_mode: str = "tcp_delta"
+    # 执行动作接口；默认保持手柄欧拉角增量。远程推理使用 eef_relative quaternion。
+    control_action_mode: str = "tcp_delta"
     # TCP 增量参考坐标系。"base" 表示基坐标系；如果代码支持其他值，可扩展为 TCP/local 坐标系。
     reference_frame: str = "base"
     # 单次控制循环允许的最大 TCP 平移增量，单位 m；用于限制遥操输入过大。
@@ -95,9 +97,9 @@ class UR3RobotiqConfig:
     # Modbus 从站 ID；Robotiq 2F 默认通常为 9。
     gripper_slave_id: int = 9
     # 夹爪运动速度，范围 0~255；数值越大运动越快。
-    gripper_speed: int = 255
+    gripper_speed: int = 128
     # 夹爪夹持力，范围 0~255；数值越大夹持力越大。
-    gripper_force: int = 255
+    gripper_force: int = 96
     # 是否把策略输出的连续 gripper 值转换为二值开/闭命令。
     # ACT 是回归模型，直接把 0~1 连续值发给夹爪容易在抓取后漂到半开，因此默认启用。
     gripper_binary_control: bool = True
