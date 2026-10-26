@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .action_buffer import ActionBuffer, RequestContext
 from .adapter import STATE_KEYS, action_to_driver, observation_to_request, validate_actions
-from .grasp_guard import GraspExecutionGuard
+from .grasp_guard import GraspDescentCompensation, GraspExecutionGuard
 from .grasp_height import CloseHeightGate, load_height_profile
 from .gripper import GripperExecutionFilter
 from .snapshots import ObservationSnapshots
@@ -56,6 +56,7 @@ class InferenceWorker:
         max_observation_age_s: float = 2.0,
         reconnect_delay_s: float = 1.0,
         max_reconnect_delay_s: float = 10.0,
+        expected_model_path: str | None = None,
         emit: Callable = lambda *args, **kwargs: None,
     ):
         self.buffer = buffer
@@ -66,6 +67,7 @@ class InferenceWorker:
         self.max_observation_age_s = max_observation_age_s
         self.reconnect_delay_s = reconnect_delay_s
         self.max_reconnect_delay_s = max_reconnect_delay_s
+        self.expected_model_path = expected_model_path
         self.emit = emit
         self.stop_event = threading.Event()
         self._condition = threading.Condition()
@@ -140,7 +142,16 @@ class InferenceWorker:
                     if client is None:
                         client = self.client_factory()
                         reset_generation = None
-                        self.emit("connected", metadata=client.get_server_metadata())
+                        metadata = client.get_server_metadata()
+                        if (
+                            self.expected_model_path is not None
+                            and metadata.get("model_path") != self.expected_model_path
+                        ):
+                            raise ValueError(
+                                f"Server model mismatch: expected {self.expected_model_path!r}, "
+                                f"received {metadata.get('model_path')!r}"
+                            )
+                        self.emit("connected", metadata=metadata)
                     if reset_generation != snapshot.generation:
                         client.reset(self.robo_name)
                         reset_generation = snapshot.generation
@@ -240,6 +251,11 @@ def run_control_loop(
     grasp_guard_enabled: bool = False,
     grasp_require_contact: bool = True,
     grasp_freeze_tcp_while_closing: bool = True,
+    grasp_block_lift_until_closed: bool = True,
+    stop_before_grasp: bool = False,
+    grasp_extra_descent_m: float = 0.0,
+    grasp_descent_speed_m_s: float = 0.01,
+    grasp_descent_timeout_s: float = 20.0,
     grasp_close_timeout_s: float = 2.0,
     gripper_status_max_age_s: float = 0.6,
     grasp_snapshot_dir: str | None = None,
@@ -272,12 +288,20 @@ def run_control_loop(
             gripper_status_max_age_s,
             require_contact=grasp_require_contact,
             freeze_tcp_while_closing=grasp_freeze_tcp_while_closing,
+            block_lift_until_closed=grasp_block_lift_until_closed,
         )
         if grasp_guard_enabled and not dry_run
         else None
     )
     if grasp_guard_enabled and dry_run:
         emit("grasp_guard_skipped", reason="dry_run_has_no_physical_gripper_feedback")
+    descent = (
+        GraspDescentCompensation(grasp_extra_descent_m, grasp_descent_speed_m_s, grasp_descent_timeout_s)
+        if grasp_extra_descent_m > 0 and guard is not None
+        else None
+    )
+    if grasp_extra_descent_m > 0 and dry_run:
+        emit("grasp_descent_skipped", reason="dry_run_has_no_motion_feedback")
     snapshots = ObservationSnapshots(grasp_snapshot_dir) if grasp_snapshot_dir else None
     height_gate = (
         CloseHeightGate(
@@ -307,6 +331,10 @@ def run_control_loop(
             if command == "quit":
                 break
             if command is not None:
+                if descent is not None and descent.active:
+                    logger.info("下探/闭爪补偿被任务切换或重置中断，停止推理并保持当前位置。")
+                    emit("grasp_descent_interrupted", command=command, phase=descent.phase)
+                    break
                 worker.change_task(worker.task if command == "reset" else command)
                 gripper_filter.reset_pending()
                 if height_gate is not None:
@@ -317,6 +345,10 @@ def run_control_loop(
             observation_time = time.monotonic()
             observation = robot.get_observation()
             status = robot.get_cached_gripper_status() if guard is not None else None
+            if descent is not None:
+                descent.observe_open(
+                    status, gripper_filter.target, gripper_min, time.monotonic(), gripper_status_max_age_s
+                )
             if guard is not None:
                 try:
                     confirmed = guard.observe(status, time.monotonic())
@@ -325,6 +357,8 @@ def run_control_loop(
                     emit("grasp_failure", error=str(exc), phase=guard.phase, gripper_status=status)
                     raise
                 if confirmed:
+                    if descent is not None:
+                        descent.close_confirmed()
                     contact_detected = status["gOBJ"] == 2
                     reason = "contact_confirmed" if contact_detected else "close_completed_without_contact"
                     snapshot(reason, observation, status)
@@ -340,20 +374,36 @@ def run_control_loop(
                             "夹爪闭合完成但未检测到接触；grasp_require_contact=false，继续重新规划。"
                         )
                     emit(f"grasp_{reason}", gripper_status=status, replan=True)
-            worker.publish(observation, observation_time, control_step)
-            raw_action = worker.buffer.pop(time.monotonic())
+            compensating = descent is not None and descent.active
+            if not compensating:
+                worker.publish(observation, observation_time, control_step)
+            raw_action = None if compensating else worker.buffer.pop(time.monotonic())
             driver_action = None
             height_blocked = False
-            if raw_action is not None:
-                driver_action = action_to_driver(
-                    raw_action,
-                    robot.config.max_tcp_delta,
-                    robot.config.max_rotation_delta,
-                    gripper_min,
-                    gripper_max,
+            if raw_action is not None or compensating:
+                if compensating and descent.phase == "descending":
+                    descent.require_open(status, time.monotonic(), gripper_min, gripper_status_max_age_s)
+                driver_action = (
+                    descent.action(
+                        observation,
+                        time.monotonic(),
+                        period,
+                        robot.config.max_tcp_delta,
+                        robot.config.max_rotation_delta,
+                        gripper_min,
+                        gripper_max,
+                    )
+                    if compensating
+                    else action_to_driver(
+                        raw_action,
+                        robot.config.max_tcp_delta,
+                        robot.config.max_rotation_delta,
+                        gripper_min,
+                        gripper_max,
+                    )
                 )
                 height_replan = False
-                if height_gate is not None:
+                if height_gate is not None and not compensating:
                     if guard.phase == "approach":
                         try:
                             driver_action["gripper"], height_blocked, height_replan = height_gate.filter(
@@ -385,7 +435,9 @@ def run_control_loop(
                     else:
                         height_gate.reset()
                 was_pending = gripper_filter.closing_pending
-                if guard is not None and guard.phase == "closing":
+                if compensating:
+                    pass  # Keep the debounced close intent; physical gripper stays open during descent.
+                elif guard is not None and guard.phase == "closing":
                     # An older chunk's open prediction cannot cancel an unconfirmed physical close.
                     gripper_filter.reset_pending()
                     driver_action["gripper"] = gripper_filter.target
@@ -393,6 +445,52 @@ def run_control_loop(
                     driver_action["gripper"] = gripper_filter.update(driver_action["gripper"])
                 if gripper_filter.closing_pending and not was_pending:
                     snapshot("close_intent", observation, status)
+                if (
+                    stop_before_grasp
+                    and driver_action["gripper"] == gripper_max
+                    and (guard is None or guard.phase == "approach")
+                    and not height_blocked
+                ):
+                    snapshot("stopped_before_grasp", observation, status)
+                    emit(
+                        "stopped_before_grasp",
+                        observation_state=[float(observation[key]) for key in STATE_KEYS],
+                        gripper_status=status,
+                    )
+                    worker.stop()
+                    logger.info("已在首次确认闭爪之前停止；未下发闭爪或额外下探动作。")
+                    break
+                if (
+                    descent is not None
+                    and descent.phase == "ready"
+                    and guard.phase == "approach"
+                    and driver_action["gripper"] == gripper_max
+                    and not height_blocked
+                ):
+                    descent.require_open(status, time.monotonic(), gripper_min, gripper_status_max_age_s)
+                    descent.start(
+                        observation, time.monotonic(), robot.config.min_tcp_z, robot.config.max_tcp_z
+                    )
+                    # Old model increments must not resume after a feedback-controlled extra movement.
+                    worker.change_task(worker.task)
+                    gripper_filter.reset_pending()
+                    compensating = True
+                    driver_action = descent.action(
+                        observation,
+                        time.monotonic(),
+                        period,
+                        robot.config.max_tcp_delta,
+                        robot.config.max_rotation_delta,
+                        gripper_min,
+                        gripper_max,
+                    )
+                    snapshot("extra_descent_started", observation, status)
+                    emit(
+                        "grasp_descent_started",
+                        distance_m=grasp_extra_descent_m,
+                        start_z=float(observation["tcp.z"]),
+                        target_position=descent.target_position.tolist(),
+                    )
                 if guard is not None:
                     previous_phase = guard.phase
                     driver_action = guard.apply(
@@ -403,7 +501,18 @@ def run_control_loop(
                         emit("grasp_phase", phase=guard.phase, gripper_status=status)
                 if not dry_run:
                     robot.send_action(driver_action)
-                worker.buffer.mark_executed()
+                if compensating:
+                    if descent.phase == "descending" and driver_action["gripper"] == gripper_max:
+                        descent.close_accepted(time.monotonic())
+                        snapshot("extra_descent_completed", observation, status)
+                        emit(
+                            "grasp_descent_completed",
+                            actual_z=float(observation["tcp.z"]),
+                            target_z=float(descent.target_position[2]),
+                            close_command_accepted=True,
+                        )
+                else:
+                    worker.buffer.mark_executed()
                 moving = True
             else:
                 gripper_filter.reset_pending()
@@ -425,6 +534,7 @@ def run_control_loop(
                 gripper_object=int(observation.get("gripper.object", -1)),
                 gripper_fault=int(observation.get("gripper.fault", -1)),
                 grasp_phase=None if guard is None else guard.phase,
+                grasp_descent_phase=None if descent is None else descent.phase,
                 gripper_closing_pending=gripper_filter.closing_pending,
                 gripper_status=status,
                 grasp_height_blocked=height_blocked,

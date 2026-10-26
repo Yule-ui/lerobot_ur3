@@ -90,9 +90,12 @@ lerobot-record \\
 """
 
 import logging
+import math
 import time
 from dataclasses import asdict, dataclass
 from pprint import pformat
+
+import numpy as np
 
 from lerobot.cameras import CameraConfig  # noqa: F401
 from lerobot.cameras.opencv import OpenCVCameraConfig  # noqa: F401
@@ -191,6 +194,9 @@ class RecordConfig:
     play_sounds: bool = True
     # Resume recording on an existing dataset.
     resume: bool = False
+    # UR3: complete and verify homing before recording each episode.
+    start_from_home: bool = False
+    home_joint_tolerance_rad: float = 0.02
 
     def __post_init__(self):
         if self.teleop is None:
@@ -199,6 +205,33 @@ class RecordConfig:
                 "Use --teleop.type=... to specify one. "
                 "For policy-based deployment, use lerobot-rollout instead."
             )
+        if self.start_from_home:
+            if not isinstance(self.robot, ur3_robotiq.UR3RobotiqRobotConfig):
+                raise ValueError("Recording start_from_home currently supports UR3/Robotiq only.")
+            if not math.isfinite(self.home_joint_tolerance_rad) or self.home_joint_tolerance_rad <= 0:
+                raise ValueError("home_joint_tolerance_rad must be finite and positive.")
+            if len(self.robot.home_pose) != 6 or not all(math.isfinite(q) for q in self.robot.home_pose):
+                raise ValueError("robot.home_pose must contain six finite joint angles.")
+            for name in ("max_joint_velocity", "max_joint_acceleration"):
+                value = getattr(self.robot, name)
+                if not math.isfinite(value) or value <= 0:
+                    raise ValueError(f"robot.{name} must be finite and positive.")
+
+
+def prepare_recording_home(robot: Robot, cfg: RecordConfig) -> None:
+    """Keep all homing motion outside the recorded episode."""
+    if not cfg.start_from_home:
+        return
+    logging.info("录制前自动回 home；到位前不发送遥操动作、不记录数据。")
+    robot.go_home()
+    actual = np.asarray(robot.rtde_receive.getActualQ(), dtype=float)
+    target = np.asarray(cfg.robot.home_pose, dtype=float)
+    if actual.shape != (6,) or not np.isfinite(actual).all():
+        raise RuntimeError("Invalid joint feedback after homing; recording cancelled.")
+    error = float(np.abs(actual - target).max())
+    if error > cfg.home_joint_tolerance_rad:
+        raise RuntimeError(f"Home not reached (joint error {error:.6f} rad); recording cancelled.")
+    logging.info("Home 已确认，最大关节误差 %.6f rad；开始遥操录制。", error)
 
 
 """ --------------- record_loop() data flow --------------------------
@@ -488,6 +521,7 @@ def record(
         with VideoEncodingManager(dataset):
             recorded_episodes = 0
             while recorded_episodes < cfg.dataset.num_episodes and not events["stop_recording"]:
+                prepare_recording_home(robot, cfg)
                 log_say(f"Recording episode {dataset.num_episodes}", cfg.play_sounds)
                 record_loop(
                     robot=robot,

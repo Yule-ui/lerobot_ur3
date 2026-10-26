@@ -17,7 +17,7 @@ from lerobot.lingbot_remote.action_buffer import ActionBuffer
 from lerobot.lingbot_remote.adapter import TASKS
 from lerobot.lingbot_remote.client import check_dependencies, make_client
 from lerobot.lingbot_remote.connection import RemoteConnectionError, wait_for_service
-from lerobot.lingbot_remote.grasp_guard import GraspExecutionGuard
+from lerobot.lingbot_remote.grasp_guard import GraspDescentCompensation, GraspExecutionGuard
 from lerobot.lingbot_remote.grasp_height import load_height_profile
 from lerobot.lingbot_remote.gripper import GripperExecutionFilter
 from lerobot.lingbot_remote.runtime import InferenceWorker, JsonlLog, run_control_loop
@@ -41,6 +41,7 @@ class UR3LingBotInferConfig:
     )
     server_host: str = "127.0.0.1"
     server_port: int = 8006
+    expected_model_path: str | None = None
     robo_name: str = "ur3_robotiq_eef_relative"
     task: str = TASKS["0"]
     fps: float = 25.0
@@ -51,6 +52,7 @@ class UR3LingBotInferConfig:
     startup_z_band_m: float | None = None
     timeout_s: float = 5.0
     connect_timeout_s: float = 5.0
+    transport_compression: str | None = None
     reconnect_delay_s: float = 1.0
     max_reconnect_delay_s: float = 10.0
     startup_timeout_s: float = 30.0
@@ -73,6 +75,12 @@ class UR3LingBotInferConfig:
     grasp_guard_enabled: bool = False
     grasp_require_contact: bool = True
     grasp_freeze_tcp_while_closing: bool = True
+    grasp_block_lift_until_closed: bool = True
+    stop_before_grasp: bool = False
+    # Explicit opt-in: one base-Z descent before each physically rearmed close event.
+    grasp_extra_descent_m: float = 0.0
+    grasp_descent_speed_m_s: float = 0.01
+    grasp_descent_timeout_s: float = 20.0
     grasp_close_timeout_s: float = 2.0
     gripper_status_max_age_s: float = 0.6
     grasp_snapshot_dir: str | None = None
@@ -105,6 +113,8 @@ class UR3LingBotInferConfig:
                 raise ValueError("Remote inference requires RGB camera frames.")
         if self.task not in TASKS.values():
             raise ValueError("Use one of the three recorded task descriptions (block 0, 2 or 6).")
+        if self.transport_compression not in (None, "deflate"):
+            raise ValueError("transport_compression must be null or 'deflate'.")
         for name in (
             "fps",
             "timeout_s",
@@ -173,6 +183,17 @@ class UR3LingBotInferConfig:
                 self.gripper_status_max_age_s,
                 require_contact=self.grasp_require_contact,
                 freeze_tcp_while_closing=self.grasp_freeze_tcp_while_closing,
+                block_lift_until_closed=self.grasp_block_lift_until_closed,
+            )
+        if self.stop_before_grasp and not self.grasp_guard_enabled:
+            raise ValueError("stop_before_grasp requires grasp_guard_enabled=true")
+        if not math.isfinite(self.grasp_extra_descent_m) or not 0 <= self.grasp_extra_descent_m <= 0.05:
+            raise ValueError("grasp_extra_descent_m must be in [0, 0.05]")
+        if self.grasp_extra_descent_m > 0:
+            if not self.grasp_guard_enabled:
+                raise ValueError("Extra descent requires grasp_guard_enabled=true")
+            GraspDescentCompensation(
+                self.grasp_extra_descent_m, self.grasp_descent_speed_m_s, self.grasp_descent_timeout_s
             )
         if self.grasp_height_profile_path:
             load_height_profile(self.grasp_height_profile_path)
@@ -320,15 +341,26 @@ def infer(cfg: UR3LingBotInferConfig):
     log = JsonlLog(log_path)
     # Verify the tunnel and the actual service before hardware connection or gripper activation.
     try:
-        wait_for_service(
+        metadata = wait_for_service(
             cfg.server_host,
             cfg.server_port,
             timeout_s=cfg.timeout_s,
             connect_timeout_s=cfg.connect_timeout_s,
             startup_timeout_s=cfg.startup_timeout_s,
             check_once=cfg.connection_check_only,
+            client_factory=partial(make_client, compression=cfg.transport_compression),
             emit=log.emit,
         )
+        if cfg.expected_model_path is not None and metadata.get("model_path") != cfg.expected_model_path:
+            log.emit(
+                "startup_model_mismatch",
+                expected_model_path=cfg.expected_model_path,
+                actual_model_path=metadata.get("model_path"),
+            )
+            raise RuntimeError(
+                f"Server model mismatch: expected {cfg.expected_model_path!r}, "
+                f"received {metadata.get('model_path')!r}; hardware was not connected."
+            )
     except RemoteConnectionError as exc:
         logging.error("LingBot 连接检查失败，尚未连接硬件：%s", exc)
         log.emit("startup_connection_error", **exc.as_dict())
@@ -344,21 +376,36 @@ def infer(cfg: UR3LingBotInferConfig):
     buffer = ActionBuffer(cfg.max_chunk_age_s)
     worker = InferenceWorker(
         buffer,
-        partial(make_client, cfg.server_host, cfg.server_port, cfg.timeout_s, cfg.connect_timeout_s),
+        partial(
+            make_client,
+            cfg.server_host,
+            cfg.server_port,
+            cfg.timeout_s,
+            cfg.connect_timeout_s,
+            compression=cfg.transport_compression,
+        ),
         cfg.task,
         robo_name=cfg.robo_name,
         chunk_length=cfg.chunk_length,
         max_observation_age_s=cfg.max_observation_age_s,
         reconnect_delay_s=cfg.reconnect_delay_s,
         max_reconnect_delay_s=cfg.max_reconnect_delay_s,
+        expected_model_path=cfg.expected_model_path,
         emit=log.emit,
     )
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGTERM, lambda *_: worker.stop())
     started = False
     logging.info("dry_run=%s; telemetry=%s", cfg.dry_run, log_path)
+    logging.info("transport_compression=%s；control_fps=%.1f", cfg.transport_compression, cfg.fps)
     logging.info("一次输入一个命令并按 Enter：0、2、6 切换任务；r 重置；q 退出。")
     logging.info("start_from_home=%s；任务切换不自动回 home。", cfg.start_from_home)
+    if cfg.grasp_extra_descent_m > 0:
+        logging.info(
+            "额外下探 %.1f cm，速度 %.1f cm/s：在首次确认闭爪前触发，反馈到位后闭爪；下探中 r/切任务会退出。",
+            cfg.grasp_extra_descent_m * 100,
+            cfg.grasp_descent_speed_m_s * 100,
+        )
     if cfg.grasp_guard_enabled:
         logging.info("grasp_freeze_tcp_while_closing=%s", cfg.grasp_freeze_tcp_while_closing)
         logging.info(
@@ -375,11 +422,15 @@ def infer(cfg: UR3LingBotInferConfig):
             dry_run=cfg.dry_run,
             server_host=cfg.server_host,
             server_port=cfg.server_port,
+            transport_compression=cfg.transport_compression,
             task=cfg.task,
             fps=cfg.fps,
             grasp_guard_enabled=cfg.grasp_guard_enabled,
             grasp_require_contact=cfg.grasp_require_contact,
             grasp_freeze_tcp_while_closing=cfg.grasp_freeze_tcp_while_closing,
+            grasp_block_lift_until_closed=cfg.grasp_block_lift_until_closed,
+            stop_before_grasp=cfg.stop_before_grasp,
+            grasp_extra_descent_m=cfg.grasp_extra_descent_m,
         )
         prepare_start_pose(robot, cfg, log.emit)
         if worker.stop_event.is_set():
@@ -403,6 +454,11 @@ def infer(cfg: UR3LingBotInferConfig):
             grasp_guard_enabled=cfg.grasp_guard_enabled,
             grasp_require_contact=cfg.grasp_require_contact,
             grasp_freeze_tcp_while_closing=cfg.grasp_freeze_tcp_while_closing,
+            grasp_block_lift_until_closed=cfg.grasp_block_lift_until_closed,
+            stop_before_grasp=cfg.stop_before_grasp,
+            grasp_extra_descent_m=cfg.grasp_extra_descent_m,
+            grasp_descent_speed_m_s=cfg.grasp_descent_speed_m_s,
+            grasp_descent_timeout_s=cfg.grasp_descent_timeout_s,
             grasp_close_timeout_s=cfg.grasp_close_timeout_s,
             gripper_status_max_age_s=cfg.gripper_status_max_age_s,
             grasp_snapshot_dir=cfg.grasp_snapshot_dir,

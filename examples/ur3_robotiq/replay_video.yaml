@@ -1,0 +1,40 @@
+# The launcher supplies the dataset directory and a new video output directory.
+robot:
+  type: ur3_robotiq
+  robot_ip: 192.168.1.10
+  gripper_port_name: /dev/robotiq_gripper
+  recording_action_mode: eef_relative
+  control_action_mode: eef_relative
+  control_space: position
+  reference_frame: base
+  gripper_binary_control: false
+  servo_time: 0.04
+  max_tcp_delta: 0.003
+  max_rotation_delta: 0.05
+  max_joint_velocity: 0.25
+  max_joint_acceleration: 0.25
+  min_tcp_z: 0.24996646539431072
+  cameras:
+    camera_wrist:
+      type: intelrealsense
+      serial_number_or_name: "327522300658"
+      width: 640
+      height: 480
+      fps: 30
+      color_mode: rgb
+      use_depth: false
+    camera_global:
+      type: intelrealsense
+      serial_number_or_name: "250222072330"
+      width: 640
+      height: 480
+      fps: 30
+      color_mode: rgb
+      use_depth: false
+dataset:
+  repo_id: local/ur3_teleop
+  episode: 0
+  fps: 25
+play_sounds: false
+start_from_home: true
+home_joint_tolerance_rad: 0.02

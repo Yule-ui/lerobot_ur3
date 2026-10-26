@@ -1,0 +1,82 @@
+# Full-tuned step 1000. Keep this filename for existing launch commands.
+server_host: 127.0.0.1
+server_port: 8006
+expected_model_path: /data-teamA/outputs/full_tune_4gpu_640_3000_local/global_step_1000/hf_ckpt
+robo_name: ur3_robotiq_eef_relative
+task: "Pick up block 0 and place it in the square area."
+fps: 25
+dry_run: true
+start_from_home: true
+home_joint_tolerance_rad: 0.02
+startup_z_band_m: null
+timeout_s: 5.0
+connect_timeout_s: 5.0
+transport_compression: deflate
+reconnect_delay_s: 1.0
+max_reconnect_delay_s: 10.0
+startup_timeout_s: 30.0
+connection_check_only: false
+max_observation_age_s: 2.0
+max_chunk_age_s: 2.5
+chunk_length: 50
+gripper_min: 0.5
+gripper_max: 1.0
+gripper_execution_mode: hysteresis
+gripper_open_threshold: 0.6
+gripper_close_threshold: 0.8
+gripper_switch_confirm_steps: 8
+gripper_close_confirm_steps: 3
+gripper_open_confirm_steps: 8
+initialize_gripper: true
+gripper_initial_position: 0.5
+gripper_init_timeout_s: 5.0
+gripper_position_tolerance: 0.03
+grasp_guard_enabled: true
+grasp_freeze_tcp_while_closing: true
+grasp_block_lift_until_closed: false
+grasp_require_contact: false
+grasp_extra_descent_m: 0.0
+stop_before_grasp: false
+grasp_close_timeout_s: 2.0
+gripper_status_max_age_s: 0.6
+grasp_snapshot_dir: outputs/ur3_lingbot/full_tune_3000/grasp_snapshots
+grasp_height_profile_path: null
+grasp_height_gate_timeout_s: 5.0
+grasp_home_tolerance_m: 0.005
+max_duration_s: 120
+interactive: true
+robot:
+  type: ur3_robotiq
+  robot_ip: 192.168.1.10
+  recording_action_mode: eef_relative
+  control_action_mode: eef_relative
+  control_space: position
+  reference_frame: base
+  use_gripper: true
+  gripper_port_name: /dev/robotiq_gripper
+  gripper_binary_control: false
+  max_tcp_delta: 0.01
+  max_rotation_delta: 0.05
+  max_joint_velocity: 0.25
+  max_joint_acceleration: 0.25
+  raise_exception: true
+  camera_max_age_ms: 200
+  min_tcp_z: null
+  max_tcp_z: null
+  cameras:
+    camera_wrist:
+      type: intelrealsense
+      serial_number_or_name: "327522300658"
+      width: 640
+      height: 480
+      fps: 30
+      use_rgb: true
+      use_depth: false
+    camera_global:
+      type: intelrealsense
+      serial_number_or_name: "250222072330"
+      width: 640
+      height: 480
+      fps: 30
+      use_rgb: true
+      use_depth: false

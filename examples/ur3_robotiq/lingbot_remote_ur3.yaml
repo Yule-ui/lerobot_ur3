@@ -34,11 +34,11 @@ initialize_gripper: true
 gripper_initial_position: 0.5
 gripper_init_timeout_s: 5.0
 gripper_position_tolerance: 0.03
-# Wait for close confirmation before lifting; allow model alignment and descent.
+# Hold the TCP while closing and stop if closing finishes without contact.
 grasp_guard_enabled: true
-grasp_freeze_tcp_while_closing: false
-# Continue inference on gOBJ=3 (completed closing without detected contact).
-grasp_require_contact: false
+grasp_freeze_tcp_while_closing: true
+grasp_require_contact: true
+grasp_extra_descent_m: 0.0
 grasp_close_timeout_s: 2.0
 gripper_status_max_age_s: 0.6
 grasp_snapshot_dir: outputs/ur3_lingbot/grasp_snapshots
@@ -61,8 +61,8 @@ robot:
   max_rotation_delta: 0.05
   raise_exception: true
   camera_max_age_ms: 200
-  # Set bounds for the actual table / workspace before executing on the robot.
-  min_tcp_z: null
+  # Current TCP height confirmed by the operator as the lowest allowed position.
+  min_tcp_z: 0.24996646539431072
   max_tcp_z: null
   cameras:
     camera_wrist:

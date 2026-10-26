@@ -6,6 +6,7 @@ Only the inference worker may use this connection; there is one request in fligh
 
 import threading
 
+from websockets.extensions.permessage_deflate import ClientPerMessageDeflateFactory
 from websockets.sync.client import connect
 
 from .connection import endpoint_uri, explain_connection_error
@@ -20,15 +21,25 @@ class WebsocketClientPolicy:
         *,
         timeout_s: float = 5.0,
         connect_timeout_s: float = 5.0,
+        compression: str | None = None,
     ) -> None:
+        if compression not in (None, "deflate"):
+            raise ValueError("compression must be null or 'deflate'.")
         self._owner = threading.get_ident()
         self._timeout_s = timeout_s
         self._packer = Packer()
         endpoint = endpoint_uri(host, port)
+        # Lossless compression runs on the networking thread, never the robot loop.
+        extensions = (
+            [ClientPerMessageDeflateFactory(compress_settings={"level": 3, "memLevel": 5})]
+            if compression == "deflate"
+            else None
+        )
         try:
             self._ws = connect(
                 endpoint,
                 compression=None,
+                extensions=extensions,
                 max_size=16 * 1024 * 1024,
                 proxy=None,
                 open_timeout=connect_timeout_s,
